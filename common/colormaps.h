@@ -1,4 +1,11 @@
 #pragma  once
+// 本文件为 matplotlib 导出的纯数据色表（float 数组）。字面量无 f 后缀时按
+// double 计算再截断为 float，MSVC 在 Level3 下对每项报 C4305（double→float）。
+// 数据本就以 float 精度使用，抑制该警告不产生任何数值变化。
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4305)   // 'initializing': truncation from 'double' to 'float'
+#endif
 #ifndef MFREE_COLORMAPS_H
 #define mFREE_COLORMAPS_H
 #ifndef _COLORMAPS_H
@@ -1764,6 +1771,9 @@ float cm_data_2[3 * 256] = {
 	0.98784836, 0.95112482, 0.14074826,
 	0.98680727, 0.95697596, 0.12661626 };
 #endif //  _COLORMAPS_H
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 
 

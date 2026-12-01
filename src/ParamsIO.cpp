@@ -1,4 +1,5 @@
 #include "ParamsIO.h"
+#include "../inc/2D/cpu/util2d.h"
 
 #include <algorithm>
 #include <cctype>
@@ -10,15 +11,10 @@
 
 namespace
 {
-	bool IsFiniteFloat(float value)
-	{
-		return std::isfinite((double)value) != 0;
-	}
-
-	float ClampFloat(float value, float minValue, float maxValue)
-	{
-		return std::max(minValue, std::min(value, maxValue));
-	}
+	// 需求（模拟区域 UI）：网格尺寸合法范围（与 AppTypes.h 的 kMinGridX 等保持一致）。
+	// ParamsIO 是底层模块，不引入 AppTypes.h，故在此定义局部等价常量。
+	const int kGridXMin = 32, kGridXMax = 1024;
+	const int kGridYMin = 32, kGridYMax = 2048;
 
 	std::string Trim(const std::string& value)
 	{
@@ -55,7 +51,7 @@ namespace
 	{
 		std::istringstream stream(text);
 		stream >> result;
-		return !stream.fail() && IsFiniteFloat(result);
+		return !stream.fail() && IsFinite(result);
 	}
 
 	bool ParseIntValue(const std::string& text, int& result)
@@ -65,7 +61,8 @@ namespace
 		return !stream.fail();
 	}
 
-	// 解析 `bodyN{X,Y,Radius}` 键。component：0 = X，1 = Y，2 = Radius
+	// 解析 `bodyN{...}` 键。component 映射：
+	// 0=X 1=Y 2=Radius 3=Width 4=Height 5=TX 6=TY 7=Angle 8=AngVel 9=MassCoeff 10=FluidAffectsSolid
 	bool ParseBodyKey(const std::string& key, int& index, int& component)
 	{
 		if (key.compare(0, 4, "body") != 0)
@@ -91,6 +88,14 @@ namespace
 		if (suffix == "X") component = 0;
 		else if (suffix == "Y") component = 1;
 		else if (suffix == "Radius") component = 2;
+		else if (suffix == "Width") component = 3;
+		else if (suffix == "Height") component = 4;
+		else if (suffix == "TX") component = 5;
+		else if (suffix == "TY") component = 6;
+		else if (suffix == "Angle") component = 7;
+		else if (suffix == "AngVel") component = 8;
+		else if (suffix == "MassCoeff") component = 9;
+		else if (suffix == "FluidAffectsSolid") component = 10;
 		else return false;
 		return true;
 	}
@@ -98,25 +103,6 @@ namespace
 	// §4.3 二次校验：坐标 clamp / 半径上限 / 两两不重叠 / bodyCount 截断。
 	// 重叠或网格放不下的物体直接丢弃（数组前移），非法半径的物体回退丢弃。
 	// 重叠判定按全局形状（请求 1）：圆=欧氏距离，方形=两轴均重叠，菱形=L1 距离。
-	bool BodiesOverlapShape(
-		float ax, float ay, float ar,
-		float bx, float by, float br,
-		ObstacleShape shape)
-	{
-		const float dx = std::fabs(ax - bx);
-		const float dy = std::fabs(ay - by);
-		switch (shape)
-		{
-		case ObstacleShape::Box:
-			return dx < ar + br && dy < ar + br;
-		case ObstacleShape::Diamond:
-			return dx + dy < ar + br;
-		case ObstacleShape::Circle:
-		default:
-			return dx * dx + dy * dy < (ar + br) * (ar + br);
-		}
-	}
-
 	void SanitizeBodies(RigidBody* bodies, int& bodyCount,
 		int nx, int ny, ObstacleShape shape)
 	{
@@ -130,15 +116,24 @@ namespace
 		{
 			RigidBody& body = bodies[i];
 			if (!(body.radius > 0.0f) ||
-				!IsFiniteFloat(body.radius) ||
-				!IsFiniteFloat(body.x) ||
-				!IsFiniteFloat(body.y))
+				!IsFinite(body.radius) ||
+				!IsFinite(body.x) ||
+				!IsFinite(body.y))
 			{
 				continue;   // 非法 → 丢弃
 			}
 
 			body.radius = std::min(body.radius, maxRadius);
-			const float margin = body.radius + 2.0f;
+			// 反馈：Rectangle 用宽高外接半径（√(w²+h²)/2）作为间距基准，
+			// 避免大矩形按 radius（旧值）钳制到角落导致越界
+			float bodyRadius = body.radius;
+			if (shape == ObstacleShape::Rectangle)
+			{
+				const float w = std::max(body.width, 2.0f);
+				const float h = std::max(body.height, 2.0f);
+				bodyRadius = 0.5f * sqrtf(w * w + h * h);
+			}
+			const float margin = bodyRadius + 2.0f;
 			const float maxX = (float)nx - margin - 1.0f;
 			const float maxY = (float)ny - margin - 1.0f;
 			if (maxX < margin || maxY < margin)
@@ -157,9 +152,17 @@ namespace
 			{
 				const RigidBody& other = bodies[j];
 				// 请求 1：按全局形状判定（+1 安全间距）
+				// 反馈：Rectangle 的间距基准用宽高外接半径
+				float otherRadius = other.radius;
+				if (shape == ObstacleShape::Rectangle)
+				{
+					const float w = std::max(other.width, 2.0f);
+					const float h = std::max(other.height, 2.0f);
+					otherRadius = 0.5f * sqrtf(w * w + h * h);
+				}
 				if (BodiesOverlapShape(
-					body.x, body.y, body.radius + 1.0f,
-					other.x, other.y, other.radius + 1.0f,
+					body.x, body.y, bodyRadius + 1.0f,
+					other.x, other.y, otherRadius + 1.0f,
 					shape))
 				{
 					overlaps = true;
@@ -185,7 +188,11 @@ bool SaveAppParams(
 	int stepsPerFrame,
 	ObstacleShape shape,
 	int bodyCount,
-	const RigidBody* bodies)
+	const RigidBody* bodies,
+	bool angularVelocityEnabled,
+	float wallRestitution,
+	float wallFriction,
+	float gravityCoefficient)
 {
 	std::ofstream out(path, std::ios::out | std::ios::trunc);
 	if (!out.is_open())
@@ -195,7 +202,9 @@ bool SaveAppParams(
 
 	out << "# Home2D LBM params (key=value per line, '#' = comment)\n";
 	out << "case=" << (def.cliName != nullptr ? def.cliName : "karman") << "\n";
-	out << "fieldView=" << (int)view << "\n";   // 0=Velocity 1=Vorticity 2=Colorful 3=Smoke
+	out << "nx=" << def.nx << "\n";   // 需求（模拟区域 UI）：网格尺寸随存档
+	out << "ny=" << def.ny << "\n";
+	out << "fieldView=" << (int)view << "\n";   // 0=Velocity 1=Vorticity 2=Smoke
 	out << "stepsPerFrame=" << stepsPerFrame << "\n";
 	out << "obstacleShape=" << (int)shape << "\n";
 	out << "bodyCount=" << bodyCount << "\n";
@@ -205,6 +214,16 @@ bool SaveAppParams(
 		out << "body" << i << "X=" << bodies[i].x << "\n";
 		out << "body" << i << "Y=" << bodies[i].y << "\n";
 		out << "body" << i << "Radius=" << bodies[i].radius << "\n";
+		// 反馈：新增字段全部存档（宽高/目标点/姿态/角速度/质量系数/动力学开关）
+		out << "body" << i << "Width=" << bodies[i].width << "\n";
+		out << "body" << i << "Height=" << bodies[i].height << "\n";
+		out << "body" << i << "TX=" << bodies[i].tx << "\n";
+		out << "body" << i << "TY=" << bodies[i].ty << "\n";
+		out << "body" << i << "Angle=" << bodies[i].angle << "\n";
+		out << "body" << i << "AngVel=" << bodies[i].angularVelocity << "\n";
+		out << "body" << i << "MassCoeff=" << bodies[i].massCoefficient << "\n";
+		out << "body" << i << "FluidAffectsSolid="
+			<< (bodies[i].fluidAffectsSolid ? 1 : 0) << "\n";
 	}
 	out << "viscosity=" << def.viscosity << "\n";
 	out << "initialUx=" << def.initialUx << "\n";
@@ -215,8 +234,12 @@ bool SaveAppParams(
 	out << "inletPerturbationPeriod=" << def.inletPerturbationPeriod << "\n";
 	out << "speedColorMax=" << def.speedColorMax << "\n";
 	out << "vorticityColorMax=" << def.vorticityColorMax << "\n";
-	out << "colorfulSaturation=" << def.colorfulSaturation << "\n";
 	out << "jetWidth=" << def.jetWidth << "\n";
+	// 反馈：全局物理参数存档（角速度开关 / 碰撞恢复系数 / 壁面摩擦 / 重力系数）
+	out << "angularVelocityEnabled=" << (angularVelocityEnabled ? 1 : 0) << "\n";
+	out << "wallRestitution=" << wallRestitution << "\n";
+	out << "wallFriction=" << wallFriction << "\n";
+	out << "gravityCoefficient=" << gravityCoefficient << "\n";
 	out.close();
 	return true;
 }
@@ -230,6 +253,10 @@ bool LoadAppParams(
 	ObstacleShape& shape,
 	int& bodyCount,
 	RigidBody* bodies,
+	bool& angularVelocityEnabled,
+	float& wallRestitution,
+	float& wallFriction,
+	float& gravityCoefficient,
 	bool applyFileCase)
 {
 	std::ifstream in(path);
@@ -279,13 +306,19 @@ bool LoadAppParams(
 	stepsPerFrame = def.initialStepsPerFrame;
 	shape = ObstacleShape::Circle;
 	bodyCount = 0;
+	// 反馈：新增全局参数默认值（缺失时回退）
+	angularVelocityEnabled = true;
+	wallRestitution = 0.5f;
+	wallFriction = 0.3f;
+	gravityCoefficient = 0.0f;
 	for (int i = 0; i < kMaxBodies; i++)
 	{
 		bodies[i] = RigidBody();
 	}
 
 	// 3. 逐项覆盖；非法数值回退默认（§4.3）
-	float bodyValues[kMaxBodies][3] = {};   // [i][0..2] = X / Y / Radius
+	// [i][0..10] = X / Y / Radius / Width / Height / TX / TY / Angle / AngVel / MassCoeff / FluidAffectsSolid
+	float bodyValues[kMaxBodies][11] = {};
 	bool bodyPresent[kMaxBodies] = {};
 	for (size_t i = 0; i < entries.size(); i++)
 	{
@@ -296,7 +329,23 @@ bool LoadAppParams(
 		{
 			continue;   // 已处理
 		}
-		if (key == "fieldView")
+		if (key == "nx")
+		{
+			int parsed = 0;
+			if (ParseIntValue(value, parsed))
+			{
+				def.nx = std::max(kGridXMin, std::min(parsed, kGridXMax));
+			}
+		}
+		else if (key == "ny")
+		{
+			int parsed = 0;
+			if (ParseIntValue(value, parsed))
+			{
+				def.ny = std::max(kGridYMin, std::min(parsed, kGridYMax));
+			}
+		}
+		else if (key == "fieldView")
 		{
 			int parsed = 0;
 			if (ParseIntValue(value, parsed))
@@ -304,7 +353,7 @@ bool LoadAppParams(
 				switch (parsed)
 				{
 				case 1: view = DemoFieldView::Vorticity; break;
-				case 2: view = DemoFieldView::Colorful; break;
+				case 2: view = DemoFieldView::Smoke; break;   // 旧 Colorful(2)/Smoke(3) 均收敛于此
 				case 3: view = DemoFieldView::Smoke; break;
 				default: view = DemoFieldView::VelocityMagnitude; break;
 				}
@@ -321,6 +370,7 @@ bool LoadAppParams(
 		else if (key == "obstacleShape")
 		{
 			int parsed = 0;
+			// 反馈：Rectangle（2）随存档/读档；非法值回退 Circle
 			if (ParseIntValue(value, parsed) && parsed >= 0 && parsed <= 2)
 			{
 				shape = (ObstacleShape)parsed;
@@ -408,20 +458,45 @@ bool LoadAppParams(
 				def.vorticityColorMax = ClampFloat(parsed, 0.01f, 0.5f);
 			}
 		}
-		else if (key == "colorfulSaturation")
-		{
-			float parsed = 0.0f;
-			if (ParseFloatValue(value, parsed))
-			{
-				def.colorfulSaturation = ClampFloat(parsed, 0.0f, 2.0f);
-			}
-		}
 		else if (key == "jetWidth")
 		{
 			int parsed = 0;
 			if (ParseIntValue(value, parsed) && parsed >= 2)
 			{
 				def.jetWidth = std::min(parsed, std::max(2, def.nx / 2));
+			}
+		}
+		else if (key == "angularVelocityEnabled")
+		{
+			int parsed = 0;
+			if (ParseIntValue(value, parsed))
+			{
+				angularVelocityEnabled = parsed != 0;
+			}
+		}
+		else if (key == "wallRestitution")
+		{
+			float parsed = 0.0f;
+			if (ParseFloatValue(value, parsed))
+			{
+				wallRestitution = ClampFloat(parsed, 0.0f, 1.0f);
+			}
+		}
+		else if (key == "wallFriction")
+		{
+			float parsed = 0.0f;
+			if (ParseFloatValue(value, parsed))
+			{
+				wallFriction = ClampFloat(parsed, 0.0f, 1.0f);
+			}
+		}
+		else if (key == "gravityCoefficient")
+		{
+			float parsed = 0.0f;
+			if (ParseFloatValue(value, parsed) &&
+				parsed >= 0.0f && parsed <= 0.1f)
+			{
+				gravityCoefficient = parsed;
 			}
 		}
 		else
@@ -440,7 +515,7 @@ bool LoadAppParams(
 		}
 	}
 
-	// 4. 组装 bodies（仅保留 X/Y/Radius 三项齐全的物体），再二次校验
+	// 4. 组装 bodies（含全部新增字段；缺省回退默认），再二次校验
 	int assembledCount = 0;
 	for (int i = 0; i < kMaxBodies; i++)
 	{
@@ -452,6 +527,23 @@ bool LoadAppParams(
 		bodies[assembledCount].x = bodyValues[i][0];
 		bodies[assembledCount].y = bodyValues[i][1];
 		bodies[assembledCount].radius = bodyValues[i][2];
+		bodies[assembledCount].width = bodyValues[i][3];
+		bodies[assembledCount].height = bodyValues[i][4];
+		bodies[assembledCount].tx = bodyValues[i][5];
+		bodies[assembledCount].ty = bodyValues[i][6];
+		bodies[assembledCount].angle = bodyValues[i][7];
+		bodies[assembledCount].angularVelocity = bodyValues[i][8];
+		bodies[assembledCount].massCoefficient = bodyValues[i][9];
+		bodies[assembledCount].fluidAffectsSolid = bodyValues[i][10] > 0.5f;
+		// 反馈：Rectangle 宽高缺省（旧存档）时回退为 2·radius
+		if (bodies[assembledCount].width <= 0.0f)
+		{
+			bodies[assembledCount].width = 2.0f * bodies[assembledCount].radius;
+		}
+		if (bodies[assembledCount].height <= 0.0f)
+		{
+			bodies[assembledCount].height = 2.0f * bodies[assembledCount].radius;
+		}
 		assembledCount++;
 	}
 	bodyCount = std::min(bodyCount, assembledCount);

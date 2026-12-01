@@ -1,0 +1,12 @@
+/.vs/
+/x64/
+/LBM_MRLBM/
+/Debug/
+/Release/
+/results/
+*.user
+*.suo
+params.ini
+imgui.ini
+body_track.json
+debug_dump.json

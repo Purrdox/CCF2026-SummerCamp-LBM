@@ -86,6 +86,7 @@
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>WIN32;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
@@ -99,6 +100,7 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
       <WarningLevel>Level3</WarningLevel>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
@@ -116,11 +118,13 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>3rdParty;3rdParty\imgui;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -129,6 +133,7 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
       <WarningLevel>Level3</WarningLevel>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
@@ -136,7 +141,9 @@
       <PreprocessorDefinitions>NDEBUG;_CONSOLE;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
-      <Optimization>Disabled</Optimization>
+      <!-- 性能优化（参考文档/GPU 加速）：Release 必须开启优化，否则 host 侧
+           AdvectSmoke / BuildFieldImage 等每帧循环以 /Od 运行，帧数大幅受限 -->
+      <Optimization>MaxSpeed</Optimization>
       <AdditionalIncludeDirectories>3rdParty;3rdParty\imgui;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
@@ -172,15 +179,22 @@
     <ClInclude Include="common\mlvector.h" />
     <ClInclude Include="common\mlVelocity.h" />
     <ClInclude Include="common\mlvertex.h" />
-    <ClInclude Include="inc\2D\cpu\mlInit2D.h" />
+    <ClInclude Include="inc\2D\cpu\util2d.h" />
     <ClInclude Include="inc\2D\cpu\mrConstantParamsCpu2D.h" />
     <ClInclude Include="inc\2D\cpu\mrFlow2D.h" />
     <ClInclude Include="inc\2D\cpu\mrSolver2D.h" />
     <ClInclude Include="inc\2D\gpu\mrConstantParamsGpu2D.h" />
     <ClInclude Include="inc\2D\gpu\mrLbmSolverGpu2D.h" />
     <ClInclude Include="inc\2D\gpu\mrUtilFuncGpu2D.h" />
+    <ClInclude Include="src\AppTypes.h" />
+    <ClInclude Include="src\RigidBodySystem2D.h" />
+    <ClInclude Include="inc\2D\gpu\mrDistribution2D.h" />
+    <ClInclude Include="src\Input.h" />
     <ClInclude Include="src\LbmCases2D.h" />
     <ClInclude Include="src\ParamsIO.h" />
+    <ClInclude Include="src\Renderer.h" />
+    <ClInclude Include="src\Simulation.h" />
+    <ClInclude Include="src\UiPanel.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="3rdParty\imgui\imgui.cpp" />
@@ -193,10 +207,19 @@
     <ClCompile Include="common\mlCuRunTime.cpp" />
     <ClCompile Include="src\LbmCases2D.cpp" />
     <ClCompile Include="src\ParamsIO.cpp" />
+    <ClCompile Include="src\Renderer.cpp" />
+    <ClCompile Include="src\Simulation.cpp" />
+    <ClCompile Include="src\Input.cpp" />
+    <ClCompile Include="src\UiPanel.cpp" />
+    <ClCompile Include="src\AppGlue.cpp" />
     <ClCompile Include="src\testMrLBM2D.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <CudaCompile Include="inc\2D\gpu\mrLbmSolverGpu2D.cu" />
+    <!-- A2：按当前 GPU（RTX 4060 Laptop, compute 8.9）指定目标架构，避免 PTX JIT。
+         更换 GPU 时改这里：如 30 系用 compute_86,sm_86；40 系 sm_89；50 系 sm_120 -->
+    <CudaCompile Include="inc\2D\gpu\mrLbmSolverGpu2D.cu">
+      <CodeGeneration>compute_89,sm_89</CodeGeneration>
+    </CudaCompile>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

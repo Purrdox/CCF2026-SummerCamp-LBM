@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #ifndef _MRUTILFUNCGU2DH_
 #define _MRUTILFUNCGU2DH_
 
@@ -8,11 +8,12 @@
 #include "../../../common/mlLatticeNode.h"
 
 #include "mrConstantParamsGpu2D.h"
+#include "mrDistribution2D.h"
 class mrUtilFuncGpu2D
 {
 public:
 	MLFUNC_TYPE void mlCalDistributionD2Q9AtIndex(
-		REAL rho, REAL ux, REAL uy, REAL pixx, REAL pixy, REAL piyy, int i, REAL& f_out);
+		REAL rho, REAL ux, REAL uy, REAL pixx, REAL pixy, REAL piyy, int i, REAL& f_out, int* clippedCount = nullptr);
 	MLFUNC_TYPE void mlGetPIAfterCollision(REAL R, REAL U, REAL V, REAL Fx, REAL Fy, REAL omega,
 		REAL& pixx,
 		REAL& piyy,
@@ -24,70 +25,16 @@ private:
 };
 
 inline MLFUNC_TYPE void mrUtilFuncGpu2D::mlCalDistributionD2Q9AtIndex(
-	REAL rho, REAL ux, REAL uy, REAL pixx, REAL pixy, REAL piyy, int i, REAL& f_out)
+	REAL rho, REAL ux, REAL uy, REAL pixx, REAL pixy, REAL piyy, int i, REAL& f_out, int* clippedCount)
 {
-	// ===== ASSIGNMENT FILL BEGIN: P1-A D2Q9 reconstruction =====
-	// TODO: Reconstruct population f_i from density, velocity, and
-	// normalized second moments. Build the required moment/Hermite
-	// coefficients, then evaluate the polynomial for direction i with the
-	// corresponding D2Q9 weight.
+	// 薄包装：D2Q9 重构多项式单一来源 mrDistribution2D.h。
+	// 宿主编译路径（非 __CUDA_ARCH__）不得触碰 __constant__ w2d_gpu，与现状行为一致。
 #ifdef __CUDA_ARCH__
-	const REAL a0 = rho;
-	const REAL ax = rho * ux;
-	const REAL ay = rho * uy;
-	const REAL axx = rho * pixx;
-	const REAL ayy = rho * piyy;
-	const REAL axy = rho * pixy;
-	const REAL axxy =
-		-2.0f * rho * uy * ux * ux + 2.0f * axy * ux + axx * uy;
-	const REAL axyy =
-		-2.0f * rho * ux * uy * uy + 2.0f * axy * uy + ayy * ux;
-
-	REAL polynomial = 0.0f;
-	switch (i)
-	{
-	case 0:
-		polynomial = a0 - 1.5f * axx - 1.5f * ayy;
-		break;
-	case 1:
-		polynomial = a0 + 3.0f * ax + 3.0f * axx - 4.5f * axyy - 1.5f * ayy;
-		break;
-	case 2:
-		polynomial = a0 - 1.5f * axx - 4.5f * axxy + 3.0f * ay + 3.0f * ayy;
-		break;
-	case 3:
-		polynomial = a0 - 3.0f * ax + 3.0f * axx + 4.5f * axyy - 1.5f * ayy;
-		break;
-	case 4:
-		polynomial = a0 - 1.5f * axx + 4.5f * axxy - 3.0f * ay + 3.0f * ayy;
-		break;
-	case 5:
-		polynomial = a0 + 3.0f * ax + 3.0f * axx + 9.0f * axy +
-			9.0f * axxy + 9.0f * axyy + 3.0f * ay + 3.0f * ayy;
-		break;
-	case 6:
-		polynomial = a0 - 3.0f * ax + 3.0f * axx - 9.0f * axy +
-			9.0f * axxy - 9.0f * axyy + 3.0f * ay + 3.0f * ayy;
-		break;
-	case 7:
-		polynomial = a0 - 3.0f * ax + 3.0f * axx + 9.0f * axy -
-			9.0f * axxy - 9.0f * axyy - 3.0f * ay + 3.0f * ayy;
-		break;
-	case 8:
-		polynomial = a0 + 3.0f * ax + 3.0f * axx - 9.0f * axy -
-			9.0f * axxy + 9.0f * axyy - 3.0f * ay + 3.0f * ayy;
-		break;
-	}
-
-	f_out = w2d_gpu[i] * polynomial;
-	if (f_out < 0.0f)
-	{
-		f_out = 0.0f;
-	}
+	f_out = mlReconstructDistribution2D(
+		w2d_gpu, rho, ux, uy, pixx, pixy, piyy, i, clippedCount);
 #else
 	f_out = 0.0f;
 #endif
-	// ===== ASSIGNMENT FILL END: P1-A =====
 }
 
 inline MLFUNC_TYPE void mrUtilFuncGpu2D::mlGetPIAfterCollision(REAL R, REAL U, REAL V, REAL Fx, REAL Fy, REAL omega, REAL& pixx, REAL& piyy, REAL& pixy)
@@ -121,8 +68,10 @@ inline MLFUNC_TYPE void mrUtilFuncGpu2D::mlGetPIAfterCollision(REAL R, REAL U, R
 	pixy = Sxy + omega * (Sxy_eq - Sxy);
 
 	const REAL forceFactor = 1.0f - 0.5f * omega;
-	pixx += forceFactor * 2.0f * U * Fx;
-	piyy += forceFactor * 2.0f * V * Fy;
+	// Trace relaxes at one; deviatoric stress relaxes at omega.
+	const REAL anisotropicForce = 0.5f * (1.0f - omega) * (U * Fx - V * Fy);
+	pixx += U * Fx + anisotropicForce;
+	piyy += V * Fy - anisotropicForce;
 	pixy += forceFactor * (U * Fy + V * Fx);
 #endif
 	// ===== ASSIGNMENT FILL END: P1-B =====

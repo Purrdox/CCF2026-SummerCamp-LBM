@@ -1,5 +1,6 @@
-﻿#include "LbmCases2D.h"
+#include "LbmCases2D.h"
 #include "../inc/2D/cpu/mrConstantParamsCpu2D.h"
+#include "../inc/2D/cpu/util2d.h"
 
 #include <algorithm>
 #include <cctype>
@@ -16,8 +17,8 @@ namespace
 			"karman",
 			"Karman vortex",
 			"Uniform inlet past a circular cylinder",
-			96,
-			192,
+			512,
+			768,
 			0.008f,
 			0.0f,
 			0.10f,
@@ -28,15 +29,17 @@ namespace
 			15,
 			0.14f,
 			0.050f,
-			1.0f,
 			DemoFieldView::Vorticity,
 			true,
-			47.5f,
-			45.5f,
-			8.0f,
+			256.0f,
+			384.0f,
+			24.576f,
 			0.80f,//mark 请求 5：提高物体拖动/移动速度（原 0.28）
 			0.85f,
-			0
+			0,
+			0.0f,   // FSI v2：obstacleGravity（Karman 无重力）
+			false,  // FSI v2：obstacleSpringEnabled
+			0.0f    // FSI v2：obstacleSpringStiffness
 		},
 		{
 			DemoCaseId::JetFlow,
@@ -55,7 +58,6 @@ namespace
 			15,
 			0.10f,
 			0.030f,
-			1.0f,
 			DemoFieldView::VelocityMagnitude,
 			false,
 			0.0f,
@@ -63,7 +65,41 @@ namespace
 			0.0f,
 			0.0f,
 			0.0f,
-			16
+			16,
+			0.0f,   // FSI v2：obstacleGravity（Jet 无重力）
+			false,  // FSI v2：obstacleSpringEnabled
+			0.0f    // FSI v2：obstacleSpringStiffness
+		},
+		{
+			// FSI v2 预设 ①：落体偏转（FSI 设计 §6.1）
+			DemoCaseId::FsiFall,
+			"fsi-fall",
+			"FSI falling body",
+			"Gravity fall with cross-flow deflection",
+			96,
+			192,               // 垂直向长，容纳下落
+			0.010f,            // 粘度 ν（Re = 0.06·16/0.010 ≈ 96）
+			0.06f,             // initialUx：初始水平来流
+			0.0f,
+			0.06f,             // inletUx：水平来流（左入右出）
+			0.0f,
+			0.0f,              // 无入口扰动（现象由重力 + 来流诱发）
+			320,
+			15,
+			0.14f,
+			0.050f,
+			DemoFieldView::VelocityMagnitude,
+			true,
+			30.0f,             // 起始：流场较上方
+			170.0f,
+			8.0f,
+			0.80f,
+			0.85f,
+			0,
+			0.0f,             // FSI v2：obstacleGravity（不再驱动；飘落由全局
+				// 重力系数 gravityCoefficient 联动，见 Simulation::Init）
+			false,             // FSI v2：obstacleSpringEnabled（自由落体）
+			0.0f               // FSI v2：obstacleSpringStiffness
 		}
 	};
 
@@ -88,62 +124,165 @@ namespace
 		// ===== ASSIGNMENT FILL END: P3-A =====
 	}
 
-	bool IsFiniteMoment(REAL value)
+	// ===== 边界策略实现（阶段 3，行为与阶段 2 逐位一致）=====
+
+	// Karman：底全宽入口，顶/左/右开放出口（原 GetDemoCaseBaseFlag L222~L230）
+	MLLATTICENODE_FLAG KarmanBaseFlag(
+		const DemoCaseDefinition& definition, int x, int y)
 	{
-		return std::isfinite((double)value) != 0;
+		if (y == 0) return ML_INLET;
+		if (x == 0 || x == definition.nx - 1 || y == definition.ny - 1)
+		{
+			return ML_OUTLET;
+		}
+		return ML_FLUID;
 	}
 
-	void WriteBoundaryMoments(
+	// Karman 入口横向正弦扰动（原 RefreshDemoCaseBoundaries L426~L429 公式）
+	REAL KarmanPerturbation(
+		const DemoCaseDefinition& definition, int iteration)
+	{
+		return definition.inletPerturbationAmplitude *
+			sinf(2.0f * kPi * (REAL)iteration / (REAL)definition.inletPerturbationPeriod);
+	}
+
+	// Jet：底中缝入口 + 两侧底壁，左右固壁，顶开放出口（原 GetDemoCaseBaseFlag L232~L242）
+	MLLATTICENODE_FLAG JetBaseFlag(
+		const DemoCaseDefinition& definition, int x, int y)
+	{
+		if (y == 0)
+		{
+			return IsJetInlet(definition, x) ? ML_INLET : ML_WALL_DOWN;
+		}
+		if (x == 0) return ML_WALL_LEFT;
+		if (x == definition.nx - 1) return ML_WALL_RIGHT;
+		if (y == definition.ny - 1) return ML_OUTLET;
+		return ML_FLUID;
+	}
+
+	REAL JetPerturbation(const DemoCaseDefinition&, int)
+	{
+		return 0.0f;   // Jet 无入口扰动（原三目运算的 else 分支）
+	}
+
+	// FSI：左壁入口、右壁出口、顶/底固壁的水平来流渠道（FSI 设计 §6.3）。
+	// FsiFall 使用该策略，参数差异全在 DemoCaseDefinition。
+	MLLATTICENODE_FLAG FsiBaseFlag(
+		const DemoCaseDefinition& definition, int x, int y)
+	{
+		if (x == 0) return ML_INLET;
+		if (x == definition.nx - 1) return ML_OUTLET;
+		if (y == 0) return ML_WALL_DOWN;
+		if (y == definition.ny - 1) return ML_WALL_UP;
+		return ML_FLUID;
+	}
+
+	REAL FsiPerturbation(const DemoCaseDefinition&, int)
+	{
+		return 0.0f;   // 涡街由物体自身诱发，无入口扰动
+	}
+
+	// At corners the case flag selects the condition; sample the diagonal interior.
+	void RefreshEdges(mrFlow2D* flow, const DemoCaseDefinition& definition, REAL perturbation)
+	{
+		const int nx = definition.nx, ny = definition.ny;
+		auto refresh = [&](int x, int y) {
+			const int index = y * nx + x;
+			const int ix = std::clamp(x, 1, nx - 2);
+			const int iy = std::clamp(y, 1, ny - 2);
+			const int neighbor = iy * nx + ix;
+			REAL ux = 0, uy = 0;
+			switch (flow->flag[index])
+			{
+			case ML_SOLID:
+				return;  // moving-body geometry owns this cell
+			case ML_INLET:
+				ux = definition.inletUx + perturbation;
+				uy = definition.inletUy;
+				break;
+			case ML_OUTLET:
+				ux = flow->fMom[6 * neighbor + 1];
+				uy = flow->fMom[6 * neighbor + 2];
+				if (y == ny - 1 && x > 0 && x < nx - 1) {
+					const REAL* second = &flow->fMom[6 * (neighbor - nx)];
+					ux -= 0.9f * (ux - second[1]);
+					uy -= 0.9f * (uy - second[2]);
+				}
+				break;
+			default:
+				break;  // stationary wall
+			}
+			WriteBoundaryMoments(flow, index, neighbor, ux, uy);
+		};
+		for (int x = 0; x < nx; ++x) {
+			refresh(x, 0);
+			refresh(x, ny - 1);
+		}
+		for (int y = 1; y < ny - 1; ++y) {
+			refresh(0, y);
+			refresh(nx - 1, y);
+		}
+	}
+}
+
+// 非平衡外推写边界/固体矩：保留相邻流体格点的非平衡应力，替换目标速度
+void WriteBoundaryMoments(
 	mrFlow2D* flow,
 	int boundaryIndex,
 	int neighborIndex,
 	REAL targetUx,
 	REAL targetUy)
 {
-		// 速度上限锁：出口外推等边界目标速度可能超调，先钳制幅值再写入，
-		// 避免边界速度放大进流场（与 GPU 端 umax2d_gpu 保持一致）。
-		const REAL targetSpeed = sqrtf(
-			targetUx * targetUx + targetUy * targetUy);
-		if (targetSpeed > umax2d_cpu)
-		{
-			const REAL scale = umax2d_cpu / targetSpeed;
-			targetUx *= scale;
-			targetUy *= scale;
-		}
+	REAL rho = flow->fMom[neighborIndex * 6 + 0];
+	const REAL neighborUx = flow->fMom[neighborIndex * 6 + 1];
+	const REAL neighborUy = flow->fMom[neighborIndex * 6 + 2];
+	const REAL neighborSxx = flow->fMom[neighborIndex * 6 + 3];
+	const REAL neighborSyy = flow->fMom[neighborIndex * 6 + 4];
+	const REAL neighborSxy = flow->fMom[neighborIndex * 6 + 5];
 
-		REAL rho = flow->fMom[neighborIndex * 6 + 0];
-		const REAL neighborUx = flow->fMom[neighborIndex * 6 + 1];
-		const REAL neighborUy = flow->fMom[neighborIndex * 6 + 2];
-		const REAL neighborSxx = flow->fMom[neighborIndex * 6 + 3];
-		const REAL neighborSyy = flow->fMom[neighborIndex * 6 + 4];
-		const REAL neighborSxy = flow->fMom[neighborIndex * 6 + 5];
+	if (!IsFinite(rho) || rho < 0.5f || rho > 1.5f)
+	{
+		rho = 1.0f;
+	}
 
-		if (!IsFiniteMoment(rho) || rho < 0.5f || rho > 1.5f)
-		{
-			rho = 1.0f;
-		}
+	if (!IsFinite(neighborUx) ||
+		!IsFinite(neighborUy) ||
+		!IsFinite(neighborSxx) ||
+		!IsFinite(neighborSyy) ||
+		!IsFinite(neighborSxy))
+	{
+		WriteEquilibriumMoments2D(
+			flow, boundaryIndex, rho, targetUx, targetUy);
+		return;
+	}
 
-		if (!IsFiniteMoment(neighborUx) ||
-			!IsFiniteMoment(neighborUy) ||
-			!IsFiniteMoment(neighborSxx) ||
-			!IsFiniteMoment(neighborSyy) ||
-			!IsFiniteMoment(neighborSxy))
-		{
-			WriteEquilibriumMoments2D(
-				flow, boundaryIndex, rho, targetUx, targetUy);
-			return;
-		}
+	// Non-equilibrium extrapolation: change the prescribed velocity while
+	// retaining the stress carried by the adjacent fluid cell.
+	const REAL sxx = targetUx * targetUx +
+		(neighborSxx - neighborUx * neighborUx);
+	const REAL syy = targetUy * targetUy +
+		(neighborSyy - neighborUy * neighborUy);
+	const REAL sxy = targetUx * targetUy +
+		(neighborSxy - neighborUx * neighborUy);
+	WriteMoments2D(
+		flow, boundaryIndex, rho, targetUx, targetUy, sxx, syy, sxy);
+}
 
-		// Non-equilibrium extrapolation: change the prescribed velocity while
-		// retaining the stress carried by the adjacent fluid cell.
-		const REAL sxx = targetUx * targetUx +
-			(neighborSxx - neighborUx * neighborUx);
-		const REAL syy = targetUy * targetUy +
-			(neighborSyy - neighborUy * neighborUy);
-		const REAL sxy = targetUx * targetUy +
-			(neighborSxy - neighborUx * neighborUy);
-		WriteMoments2D(
-			flow, boundaryIndex, rho, targetUx, targetUy, sxx, syy, sxy);
+// 形状感知的物体重叠判定（请求 1）：圆=欧氏距离、方形=两轴均重叠
+bool BodiesOverlapShape(
+	float ax, float ay, float ar,
+	float bx, float by, float br,
+	ObstacleShape shape)
+{
+	const float dx = std::fabs(ax - bx);
+	const float dy = std::fabs(ay - by);
+	switch (shape)
+	{
+	case ObstacleShape::Box:
+		return dx < ar + br && dy < ar + br;
+	case ObstacleShape::Circle:
+	default:
+		return dx * dx + dy * dy < (ar + br) * (ar + br);
 	}
 }
 
@@ -172,6 +311,11 @@ bool ParseDemoCaseName(const std::string& name, DemoCaseId& id)
 		id = DemoCaseId::JetFlow;
 		return true;
 	}
+	if (normalized == "fsi-fall" || normalized == "fsifall" || normalized == "fsi_fall")
+	{
+		id = DemoCaseId::FsiFall;
+		return true;
+	}
 	return false;
 }
 
@@ -192,10 +336,6 @@ const char* GetDemoFieldViewName(DemoFieldView view)
 	{
 		return "signed vorticity";
 	}
-	if (view == DemoFieldView::Colorful)
-	{
-		return "colorful flow";
-	}
 	if (view == DemoFieldView::Smoke)
 	{
 		return "smoke";
@@ -213,30 +353,27 @@ MLLATTICENODE_FLAG GetDemoCaseBaseFlag(
 	// Karman: full bottom inlet, top/left/right open outlets.
 	// Jet: centered bottom inlet, remaining bottom and both sides no-slip
 	// walls, and an open top outlet. Interior cells are fluid.
-	if (definition.id == DemoCaseId::KarmanVortex)
-	{
-		if (y == 0) return ML_INLET;
-		if (x == 0 || x == definition.nx - 1 || y == definition.ny - 1)
-		{
-			return ML_OUTLET;
-		}
-		return ML_FLUID;
-	}
-
-	if (definition.id == DemoCaseId::JetFlow)
-	{
-		if (y == 0)
-		{
-			return IsJetInlet(definition, x) ? ML_INLET : ML_WALL_DOWN;
-		}
-		if (x == 0) return ML_WALL_LEFT;
-		if (x == definition.nx - 1) return ML_WALL_RIGHT;
-		if (y == definition.ny - 1) return ML_OUTLET;
-		return ML_FLUID;
-	}
-
-	return ML_FLUID;
+	// 阶段 3 起按边界策略分发（Karman / Jet 各自实现见匿名命名空间）。
+	return GetBoundaryStrategy(definition).GetBaseFlag(definition, x, y);
 	// ===== ASSIGNMENT FILL END: P2-P3-A =====
+}
+
+// 按算例返回边界策略（Karman / Jet / FSI；未知 id 回退 Karman）
+const BoundaryStrategy& GetBoundaryStrategy(
+	const DemoCaseDefinition& definition)
+{
+	static const BoundaryStrategy kKarmanStrategy = { KarmanBaseFlag, KarmanPerturbation };
+	static const BoundaryStrategy kJetStrategy = { JetBaseFlag, JetPerturbation };
+	static const BoundaryStrategy kFsiStrategy = { FsiBaseFlag, FsiPerturbation };
+	switch (definition.id)
+	{
+	case DemoCaseId::JetFlow:
+		return kJetStrategy;
+	case DemoCaseId::FsiFall:
+		return kFsiStrategy;
+	default:
+		return kKarmanStrategy;
+	}
 }
 
 bool IsObstacleCell(
@@ -245,7 +382,10 @@ bool IsObstacleCell(
 	int y,
 	float cx,
 	float cy,
-	float radius)
+	float radius,
+	float angle,
+	float width,
+	float height)
 {
 	const float dx = (float)x - cx;
 	const float dy = (float)y - cy;
@@ -257,14 +397,18 @@ bool IsObstacleCell(
 		return dist2 <= r2;
 	}
 
-	if (shape == ObstacleShape::Box)
+	// Box / Rectangle：格点先绕质心旋转 -angle 再判轴对齐矩形，
+	// 使旋转姿态在格点层面真实反映（旋转的方形/矩形占用不同的格点集合）。
+	// Box = 半宽半高均为 radius；Rectangle 全宽/全高由 width/height 给定。
+	const float cosA = cosf(angle);
+	const float sinA = sinf(angle);
+	const float rx = dx * cosA + dy * sinA;
+	const float ry = -dx * sinA + dy * cosA;
+	if (shape == ObstacleShape::Rectangle)
 	{
-		// Box 为半宽 = 半高：以中心为中心的方形
-		return fabsf(dx) <= radius && fabsf(dy) <= radius;
+		return fabsf(rx) <= width * 0.5f && fabsf(ry) <= height * 0.5f;
 	}
-
-	// Diamond：对角线长度为 2 * radius 的旋转 45° 方形
-	return fabsf(dx) + fabsf(dy) <= radius;
+	return fabsf(rx) <= radius && fabsf(ry) <= radius;
 }
 
 bool IsAnyObstacleCell(
@@ -276,7 +420,9 @@ bool IsAnyObstacleCell(
 {
 	for (int i = 0; i < bodyCount; i++)
 	{
-		if (IsObstacleCell(shape, x, y, bodies[i].x, bodies[i].y, bodies[i].radius))
+		if (IsObstacleCell(
+			shape, x, y, bodies[i].x, bodies[i].y, bodies[i].radius,
+			bodies[i].angle, bodies[i].width, bodies[i].height))
 		{
 			return true;
 		}
@@ -294,7 +440,9 @@ int OwnerBodyOfCell(
 	// 从后往前遍历（后添加者优先），与 PickBody 一致
 	for (int i = bodyCount - 1; i >= 0; i--)
 	{
-		if (IsObstacleCell(shape, x, y, bodies[i].x, bodies[i].y, bodies[i].radius))
+		if (IsObstacleCell(
+			shape, x, y, bodies[i].x, bodies[i].y, bodies[i].radius,
+			bodies[i].angle, bodies[i].width, bodies[i].height))
 		{
 			return i;
 		}
@@ -308,7 +456,7 @@ const char* GetObstacleShapeName(ObstacleShape shape)
 	{
 	case ObstacleShape::Circle: return "Circle";
 	case ObstacleShape::Box: return "Box";
-	case ObstacleShape::Diamond: return "Diamond";
+	case ObstacleShape::Rectangle: return "Rectangle";
 	}
 	return "Circle";
 }
@@ -412,73 +560,25 @@ void RefreshDemoCaseBoundaries(
 	int iteration)
 {
 	// ===== ASSIGNMENT FILL BEGIN: P2-P3-C time-dependent boundaries =====
-	// TODO: Refresh all outer-boundary moments before each UI frame.
+	// TODO: Refresh all outer-boundary moments before each LBM substep.
 	// Add the configured transverse perturbation to the Karman inlet, find
 	// each boundary cell's adjacent interior cell, prescribe inlet velocity,
 	// copy interior velocity at open outlets, and use zero velocity at walls.
 	// Call WriteBoundaryMoments so non-equilibrium stress is extrapolated.
-	const REAL perturbation = (definition.id == DemoCaseId::KarmanVortex)
-		? definition.inletPerturbationAmplitude *
-			sinf(2.0f * kPi * (REAL)iteration / (REAL)definition.inletPerturbationPeriod)
-		: 0.0f;
-
-	// Bottom boundary (y = 0): inlet or bottom wall, including the corners.
-	for (int x = 0; x < definition.nx; x++)
-	{
-		const int idx = 0 * definition.nx + x;
-		const int neighborIdx = 1 * definition.nx + x;
-		REAL ux = 0.0f, uy = 0.0f;
-		if (flow->flag[idx] == ML_INLET)
-		{
-			ux = definition.inletUx + perturbation;
-			uy = definition.inletUy;
-		}
-		WriteBoundaryMoments(flow, idx, neighborIdx, ux, uy);
-	}
-
-	// Top boundary (y = ny - 1): open outlet. Use a convective (Orlanski)
-	// outlet that extrapolates the velocity toward the boundary from the two
-	// interior rows, letting vorticity leave the domain without reflecting
-	// perturbations back (important at high Reynolds numbers).
-	for (int x = 0; x < definition.nx; x++)
-	{
-		const int idx = (definition.ny - 1) * definition.nx + x;
-		const int neighborIdx = (definition.ny - 2) * definition.nx + x;
-		const int secondIdx = (definition.ny - 3) * definition.nx + x;
-		const REAL ux = flow->fMom[neighborIdx * 6 + 1] -
-			0.9f * (flow->fMom[neighborIdx * 6 + 1] - flow->fMom[secondIdx * 6 + 1]);
-		const REAL uy = flow->fMom[neighborIdx * 6 + 2] -
-			0.9f * (flow->fMom[neighborIdx * 6 + 2] - flow->fMom[secondIdx * 6 + 2]);
-		WriteBoundaryMoments(flow, idx, neighborIdx, ux, uy);
-	}
-
-	// Left boundary (x = 0): wall for jet, outlet for Karman. Corners are
-	// already covered by the bottom/top loops above.
-	for (int y = 1; y < definition.ny - 1; y++)
-	{
-		const int idx = y * definition.nx + 0;
-		const int neighborIdx = y * definition.nx + 1;
-		REAL ux = 0.0f, uy = 0.0f;
-		if (flow->flag[idx] == ML_OUTLET)
-		{
-			ux = flow->fMom[neighborIdx * 6 + 1];
-			uy = flow->fMom[neighborIdx * 6 + 2];
-		}
-		WriteBoundaryMoments(flow, idx, neighborIdx, ux, uy);
-	}
-
-	// Right boundary (x = nx - 1): wall for jet, outlet for Karman.
-	for (int y = 1; y < definition.ny - 1; y++)
-	{
-		const int idx = y * definition.nx + (definition.nx - 1);
-		const int neighborIdx = y * definition.nx + (definition.nx - 2);
-		REAL ux = 0.0f, uy = 0.0f;
-		if (flow->flag[idx] == ML_OUTLET)
-		{
-			ux = flow->fMom[neighborIdx * 6 + 1];
-			uy = flow->fMom[neighborIdx * 6 + 2];
-		}
-		WriteBoundaryMoments(flow, idx, neighborIdx, ux, uy);
-	}
+	// 阶段 3 起：扰动由边界策略提供，四边统一刷新循环见匿名命名空间 RefreshEdges。
+	const BoundaryStrategy& strategy = GetBoundaryStrategy(definition);
+	const REAL perturbation = strategy.InletPerturbation(definition, iteration);
+	RefreshEdges(flow, definition, perturbation);
 	// ===== ASSIGNMENT FILL END: P2-P3-C =====
 }
+
+
+/*
+
+4/9 中
+
+1/9 上下左右
+
+1/36 四角
+
+*/

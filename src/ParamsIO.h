@@ -5,10 +5,12 @@
 // §4.3 参数文件读写（与 LbmApp 零耦合，只依赖 DemoCaseDefinition / RigidBody）。
 //
 // 文件格式：`key=value` 每行一项，`#` 开头为注释。
-// 覆盖字段：case / fieldView / stepsPerFrame / obstacleShape /
-//          bodyCount / bodyN{X,Y,Radius} / viscosity / initialUx / initialUy /
+// 覆盖字段：case / nx / ny / fieldView / stepsPerFrame / obstacleShape /
+//          bodyCount / bodyN{X,Y,Radius,Width,Height,TX,TY,Angle,AngVel,MassCoeff,
+//          FluidAffectsSolid} / viscosity / initialUx / initialUy /
 //          inletUx / inletUy / inletPerturbationAmplitude /
-//          inletPerturbationPeriod / speedColorMax / vorticityColorMax / jetWidth
+//          inletPerturbationPeriod / speedColorMax / vorticityColorMax / jetWidth /
+//          angularVelocityEnabled / wallRestitution / wallFriction / gravityCoefficient
 
 // 返回 false 表示文件不存在或写入失败。
 bool SaveAppParams(const char* path,
@@ -17,7 +19,11 @@ bool SaveAppParams(const char* path,
                    int stepsPerFrame,
                    ObstacleShape shape,
                    int bodyCount,
-                   const RigidBody* bodies /* kMaxBodies */);
+                   const RigidBody* bodies /* kMaxBodies */,
+                   bool angularVelocityEnabled,
+                   float wallRestitution,
+                   float wallFriction,
+                   float gravityCoefficient);
 
 // 读取参数文件。以 caseId 入参对应的默认 def 为基底再逐项覆盖，保证任何缺失
 // 字段都有合法值；非法数值回退默认，不整体崩溃。
@@ -38,4 +44,8 @@ bool LoadAppParams(const char* path,
                    ObstacleShape& shape,
                    int& bodyCount,
                    RigidBody* bodies /* kMaxBodies */,
+                   bool& angularVelocityEnabled,
+                   float& wallRestitution,
+                   float& wallFriction,
+                   float& gravityCoefficient,
                    bool applyFileCase = true);

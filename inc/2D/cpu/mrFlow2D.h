@@ -14,11 +14,25 @@
 #include <iostream>
 #include <vector>
 
+// 2D cell macro quantities; layout matches the 6 consecutive fMom components:
+// rho, ux, uy, sxx, syy, sxy.
+struct Moments2D
+{
+	REAL rho;
+	REAL ux;
+	REAL uy;
+	REAL sxx;
+	REAL syy;
+	REAL sxy;
+};
+
 class mrFlow2D
 {
 public:
 	mrFlow2D();
 	~mrFlow2D();
+	mrFlow2D(const mrFlow2D&) = delete;
+	mrFlow2D& operator=(const mrFlow2D&) = delete;
 	MLLATTICENODE_FLAG* flag;// domain flag
 
 /*
@@ -35,9 +49,8 @@ public:
 	REAL* forcex;
 	REAL* forcey;
 	REAL vis_shear;
-	cudaStream_t stream;
 	long count = 0;
-	REAL* vis_velocity;
+	unsigned long long densityResets = 0, speedClips = 0, negativePopulations = 0;
 
 	void Create
 	(
@@ -47,16 +60,64 @@ public:
 		REAL box_w, REAL box_h,
 		REAL vis, REAL gy
 	);
-private:
 
+	int Nx() const { return (int)param->samples.x; }
+	int Ny() const { return (int)param->samples.y; }
+	int Count() const { return (int)count; }
+
+	Moments2D Moments(int index) const
+	{
+		const REAL* m = fMom + index * 6;
+		Moments2D v;
+		v.rho = m[0]; v.ux = m[1]; v.uy = m[2];
+		v.sxx = m[3]; v.syy = m[4]; v.sxy = m[5];
+		return v;
+	}
+
+	void SetMoments(int index, const Moments2D& value)
+	{
+		REAL* m = fMom + index * 6;
+		REAL* p = fMomPost + index * 6;
+		m[0] = p[0] = value.rho;
+		m[1] = p[1] = value.ux;
+		m[2] = p[2] = value.uy;
+		m[3] = p[3] = value.sxx;
+		m[4] = p[4] = value.syy;
+		m[5] = p[5] = value.sxy;
+	}
+
+	REAL Ux(int index) const { return fMom[index * 6 + 1]; }
+	REAL Uy(int index) const { return fMom[index * 6 + 2]; }
+	REAL ForceX(int index) const { return forcex[index]; }
+	REAL ForceY(int index) const { return forcey[index]; }
+
+	// Mark this object as NOT owning its heap arrays. Used by device snapshot
+	// shims: after a raw cudaMemcpy from the device struct, the shim must not
+	// free the (device) pointers in its destructor.
+	void ReleaseOwnership() { ownsHeap = false; }
+private:
+	bool ownsHeap = false;   // true: this object owns the heap arrays (device shim: false)
 };
 
 inline mrFlow2D::mrFlow2D()
 {
+	flag = NULL; fMom = NULL; fMomPost = NULL;
+	param = NULL; forcex = NULL; forcey = NULL;
+	ownsHeap = false;
 }
 
 inline mrFlow2D::~mrFlow2D()
 {
+	if (ownsHeap)
+	{
+		delete[] fMom; fMom = NULL;
+		delete[] fMomPost; fMomPost = NULL;
+		delete[] flag; flag = NULL;
+		delete[] param; param = NULL;
+		delete[] forcex; forcex = NULL;
+		delete[] forcey; forcey = NULL;
+		ownsHeap = false;
+	}
 }
 
 inline void mrFlow2D::Create(
@@ -96,6 +157,7 @@ inline void mrFlow2D::Create(
 	flag = new MLLATTICENODE_FLAG[count];
 	forcex = new REAL[count];
 	forcey = new REAL[count];
+	ownsHeap = true;
 
 	for (long y = 0; y < sample_y_count; y++)
 	{

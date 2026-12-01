@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
     <Filter Include="Source Files">
@@ -90,13 +90,30 @@
     <ClInclude Include="inc\2D\gpu\mrUtilFuncGpu2D.h">
       <Filter>inc\2D\gpu</Filter>
     </ClInclude>
-    <ClInclude Include="inc\2D\cpu\mlInit2D.h">
+    <ClInclude Include="inc\2D\cpu\util2d.h">
       <Filter>inc\2D\cpu</Filter>
     </ClInclude>
     <ClInclude Include="inc\2D\cpu\mrConstantParamsCpu2D.h">
       <Filter>inc\2D\cpu</Filter>
     </ClInclude>
     <ClInclude Include="src\LbmCases2D.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\RigidBodySystem2D.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="inc\2D\gpu\mrDistribution2D.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\AppTypes.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Simulation.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Renderer.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\UiPanel.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Input.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>
@@ -108,6 +125,21 @@
       <Filter>common</Filter>
     </ClCompile>
     <ClCompile Include="src\LbmCases2D.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\Simulation.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\Renderer.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\UiPanel.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\Input.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\AppGlue.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\testMrLBM2D.cpp">
