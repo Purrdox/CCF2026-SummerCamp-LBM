@@ -27,6 +27,9 @@
     <ClInclude Include="common\colormaps.h">
       <Filter>common</Filter>
     </ClInclude>
+    <ClInclude Include="common\BodyColors.h">
+      <Filter>common</Filter>
+    </ClInclude>
     <ClInclude Include="common\colorramp.h">
       <Filter>common</Filter>
     </ClInclude>

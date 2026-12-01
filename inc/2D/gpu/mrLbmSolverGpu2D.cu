@@ -1,4 +1,5 @@
 ﻿
+#include "../../../common/BodyColors.h"
 #include "../../../common/mlcudaCommon.h"
 #include "mrConstantParamsGpu2D.h"
 #include "mrUtilFuncGpu2D.h"
@@ -183,7 +184,7 @@ void mrUploadColorizeTables(const float* magmaRgb)
 }
 
 // 着色语义与 host BuildFieldImage（src/Simulation.cpp）逐位一致：
-// - ML_SOLID：深色 (0.035,0.045,0.055)；ML_WALL*（不含 FOR/BACK/CORNER）：中灰；
+// - ML_SOLID：青绿色（BodyColors）；ML_WALL*（不含 FOR/BACK/CORNER）：中灰；
 // - 速度视图：speed = sqrt(ux²+uy²)，normalized=speed/speedColorMax 钳到 [0,1]，
 //   取 MAGMA 表第 (int)(normalized*255) 项（最近邻，与 set_GLcolor 同）；
 // - 涡量视图：4 邻居中心差分（固体邻域回退为中心值），
@@ -206,9 +207,9 @@ __global__ void mrColorizeKernel(
 	float b;
 	if (flag == ML_SOLID)
 	{
-		r = 0.035f;
-		g = 0.045f;
-		b = 0.055f;
+		r = BodyColors::fillR;
+		g = BodyColors::fillG;
+		b = BodyColors::fillB;
 	}
 	else if (flag == ML_WALL ||
 		flag == ML_WALL_LEFT ||

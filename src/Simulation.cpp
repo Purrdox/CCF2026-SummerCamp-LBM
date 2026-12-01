@@ -2,6 +2,7 @@
 // 原 testMrLBM2D.cpp 中「流场着色（BuildFieldImage）+ 全局单例 gSim」整体搬移至此。
 // 颜色助手（MapVorticityColor / HsvToRgb）仍留在 Renderer.cpp。
 
+#include "../common/BodyColors.h"
 #include "Simulation.h"
 
 namespace ml2d
@@ -101,9 +102,9 @@ namespace ml2d
 
 				if (flow->flag[index] == ML_SOLID)
 				{
-					r = 0.035f;
-					g = 0.045f;
-					b = 0.055f;
+					r = BodyColors::fillR;
+					g = BodyColors::fillG;
+					b = BodyColors::fillB;
 				}
 				else if (flow->flag[index] == ML_WALL ||
 					flow->flag[index] == ML_WALL_LEFT ||

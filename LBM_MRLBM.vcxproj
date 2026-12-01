@@ -163,6 +163,7 @@
     <ClInclude Include="3rdParty\imgui\imstb_textedit.h" />
     <ClInclude Include="3rdParty\imgui\imstb_truetype.h" />
     <ClInclude Include="common\colormaps.h" />
+    <ClInclude Include="common\BodyColors.h" />
     <ClInclude Include="common\colorramp.h" />
     <ClInclude Include="common\mlCommon.h" />
     <ClInclude Include="common\mlCoreWin.h" />

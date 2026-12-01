@@ -11,7 +11,7 @@ namespace ml2d
 	// 页面选择只影响界面；推演状态仍由 Simulation 持有。
 	struct UiPanel
 	{
-		inline static int selectedPage = 0;
+		inline static int selectedPage = 1; // 流场
 		static bool InitializeAppearance();
 		static void BuildAppUi(HWND window, const UiLayout& layout);
 	};

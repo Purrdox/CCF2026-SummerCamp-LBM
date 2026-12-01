@@ -198,7 +198,7 @@ namespace ml2d
 			if (overrideNx > 0) definition.nx = overrideNx;
 			if (overrideNy > 0) definition.ny = overrideNy;
 			simulationError.clear();
-			fieldView = smokeEnabled ? DemoFieldView::Smoke : DemoFieldView::VelocityMagnitude;
+			fieldView = definition.defaultView;
 			stepsPerFrame = definition.initialStepsPerFrame;
 			frame = 0;
 			iteration = 0;

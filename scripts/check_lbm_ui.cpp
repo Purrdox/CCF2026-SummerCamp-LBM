@@ -62,6 +62,22 @@ void layouts() {
 }
 int main() {
     try {
+        require(UiPanel::selectedPage == 1, "Expected the flow panel at startup");
+        for (auto id : {DemoCaseId::JetFlow, DemoCaseId::FsiFall, DemoCaseId::KarmanVortex}) {
+            gSim.Init(id);
+            const auto expected = id == DemoCaseId::KarmanVortex ?
+                DemoFieldView::Vorticity : DemoFieldView::VelocityMagnitude;
+            require(gSim.fieldView == expected, "Expected the case's default flow view");
+        }
+        const auto* solid = std::find(gSim.flow->flag, gSim.flow->flag + gSim.flow->count, ML_SOLID);
+        require(solid != gSim.flow->flag + gSim.flow->count, "Missing test body");
+        const size_t pixel = 3 * (solid - gSim.flow->flag);
+        for (auto view : {DemoFieldView::VelocityMagnitude, DemoFieldView::Vorticity, DemoFieldView::Smoke}) {
+            gSim.SelectFieldView(view);
+            require(gSim.pixels[pixel] == 32 && gSim.pixels[pixel+1] == 141 && gSim.pixels[pixel+2] == 121,
+                    "Incorrect solid fill");
+        }
+        std::cout << "PASS public startup views and solid RGB across all views\n";
         gSim.Init(DemoCaseId::KarmanVortex,128,192);
         ImGui::CreateContext();
         require(UiPanel::InitializeAppearance(),"Chinese UI font unavailable");

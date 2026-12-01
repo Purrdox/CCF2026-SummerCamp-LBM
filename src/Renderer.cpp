@@ -1,6 +1,7 @@
 // 阶段 4 扩展（文件拆分）：渲染实现 = 颜色助手 + GL 几何助手 + Renderer::* 全部方法
 // + gRenderer 定义。内容从原 testMrLBM2D.cpp 逐字搬移；共享声明见 AppTypes.h。
 
+#include "../common/BodyColors.h"
 #include "Renderer.h"
 #include "Simulation.h"   // gSim 完整类型（绘制数据源 / 状态）
 #include "UiPanel.h"      // Renderer::Render 调用 UiPanel::BuildAppUi
@@ -407,11 +408,11 @@ namespace ml2d
 
 			if (body.selected)
 			{
-				glColor3f(0.23f, 0.80f, 0.82f);
+				glColor3f(BodyColors::selectedR, BodyColors::selectedG, BodyColors::selectedB);
 			}
 			else
 			{
-				glColor3f(0.55f, 0.58f, 0.62f);
+				glColor3ub(21, 46, 57);
 			}
 
 			glBegin(GL_LINE_LOOP);
@@ -529,8 +530,8 @@ namespace ml2d
 
 			if (body.selected)
 			{
-				DrawLine(x - 5.0f, y, x + 5.0f, y, 0.23f, 0.80f, 0.82f);
-				DrawLine(x, y - 5.0f, x, y + 5.0f, 0.23f, 0.80f, 0.82f);
+				DrawLine(x - 5.0f, y, x + 5.0f, y, BodyColors::selectedR, BodyColors::selectedG, BodyColors::selectedB);
+				DrawLine(x, y - 5.0f, x, y + 5.0f, BodyColors::selectedR, BodyColors::selectedG, BodyColors::selectedB);
 			}
 		}
 
