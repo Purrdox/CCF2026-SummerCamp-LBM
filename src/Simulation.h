@@ -16,8 +16,8 @@ namespace ml2d
 	{
         bool smokeEnabled = true;
         std::string simulationError;
-        void RefreshEditedBodies() {
-            bodySystem.Classify(flow,definition,solver);
+        void RefreshEditedBodies(int teleportedBody = -1, float oldX = 0, float oldY = 0) {
+            bodySystem.Classify(flow, definition, solver, teleportedBody, oldX, oldY);
             RebuildFieldImage();
         }
         void ResetSmoke();
@@ -29,6 +29,7 @@ namespace ml2d
 		std::vector<mrFlow2D*> flows;
 		std::vector<mrFlow2D*> deviceFlows;
 		std::vector<unsigned char> pixels;
+        bool fieldTextureDirty = true;
 		DemoCaseDefinition definition;
 		DemoCaseId caseId = DemoCaseId::KarmanVortex;
 		DemoFieldView fieldView = DemoFieldView::Vorticity;
@@ -260,28 +261,14 @@ namespace ml2d
             RebuildFieldImage();
 		}
 
-		// B1/C1：视图输出统一入口（Step 帧末 / 视图切换共用）。
-		// Smoke 视图：烟场驻显存 → 先全量回拷到 host smoke，再走 host BuildFieldImage；
-		// Velocity/Vorticity：GPU 端着色回拷 RGB。
-		void RebuildFieldImage()
-		{
-			if (!initialized)
-			{
-				return;
-			}
-			if (fieldView == DemoFieldView::Smoke)
-			{
-				solver.DownloadSmokeAll(0, smoke);
-				BuildFieldImage(flow, definition, fieldView, pixels, smoke.data());
-			}
-			else
-			{
-				const int view =
-					(fieldView == DemoFieldView::VelocityMagnitude) ? 0 : 1;
-				solver.DownloadImage(
-					0, pixels, view,
-					definition.speedColorMax, definition.vorticityColorMax);
-			}
+        // All views download display RGB only. The scalar brush and cell inspector
+        // request full precision values independently of the selected texture.
+        void RebuildFieldImage()
+        {
+            if (!initialized) return;
+            solver.DownloadImage(0, pixels, static_cast<int>(fieldView),
+                definition.speedColorMax, definition.vorticityColorMax);
+            fieldTextureDirty = true;
 		}
 
 		void SetMoveKey(WPARAM key, bool down)
@@ -483,11 +470,11 @@ namespace ml2d
 		// C1（GPU 烟雾）：host 版 AdvectSmoke 已移除——烟场驻显存，平流/扩散/松弛
 		// 全部在设备端执行（mrSolver2D::AdvectSmokeGpu，见 Step()）。固体不存烟，
 		// 半拉格朗日回溯在壁面截停，插值仅取流体侧可见邻点；另有可选扩散/松弛。
-        void AdvanceBodiesOneStep()
+        void AdvanceBodiesOneStep(bool readCoupling = false)
         {
             const int i = bodySystem.selectedBody;
             if (!dragOverridingPhysics || i < 0 || i >= bodySystem.bodyCount) {
-                bodySystem.IntegrateAll(flow, definition, solver, 1);
+                bodySystem.IntegrateAll(flow, definition, solver, 1, readCoupling);
                 return;
             }
             auto& body = bodySystem.bodies[i];
@@ -495,7 +482,7 @@ namespace ml2d
             body.fluidAffectsSolid = false;
             body.angularVelocity = 0;
             try {
-                bodySystem.IntegrateAll(flow, definition, solver, 1);
+                bodySystem.IntegrateAll(flow, definition, solver, 1, readCoupling);
             } catch (...) {
                 body.fluidAffectsSolid = dynamic;
                 throw;
@@ -512,14 +499,14 @@ namespace ml2d
                 bodySystem.wallFriction = wallFriction;
                 bodySystem.gravityCoefficient = gravityCoefficient;
                 for (int step = 0; step < stepsPerFrame; ++step) {
-                    AdvanceBodiesOneStep();
+                    AdvanceBodiesOneStep(step > 0);
                     RefreshDemoCaseBoundaries(flow, definition, iteration);
                     solver.UploadBoundaryMoments(0);
                     // Sample the same populations and pose as the upcoming pull.
                     bodySystem.ComputeLoads(flow, definition);
                     solver.mlIterateGpu();
                     ++iteration;
-                    solver.Download(0, ctrlHeld && step + 1 == stepsPerFrame);
+                    if (step + 1 == stepsPerFrame) solver.Download(0, ctrlHeld);
                     if (smokeEnabled)
                         solver.AdvectSmokeGpu(0,1,iteration,definition.inletUx,definition.inletUy,
                             smokeTemperature,smokeFade,kSmokeBackground[0],kSmokeBackground[1],kSmokeBackground[2]);

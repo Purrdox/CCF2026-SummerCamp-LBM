@@ -1,11 +1,33 @@
-#pragma once
+﻿#pragma once
 #ifndef _MRLBMSOLVERGPU2DH_
 #define _MRLBMSOLVERGPU2DH_
 
 #include "../cpu/mrFlow2D.h"
 
+struct mrMomentRect2D
+{
+    int x, y, width, height, offset;
+};
+
+struct mrMomentRegions2D
+{
+    mrMomentRect2D rects[5]; // four domain strips plus the swept body bounds
+    int count;
+};
+
+struct mrCellUpdate2D
+{
+    int index;
+    MLLATTICENODE_FLAG flag;
+    REAL moments[6], post[6];
+    REAL forceX, forceY;
+};
+
 extern "C"
 {
+    void mrGatherMomentsGpu(mrFlow2D* flow, int nx, mrMomentRegions2D regions, int cells, REAL* output);
+    void mrScatterCellsGpu(mrFlow2D* flow, const mrCellUpdate2D* cells, int count, bool writeForces,
+                           bool updateFlags, float* smoke, float* scratch);
 	void mrSolver2DGpu(mrFlow2D* mlflow, MLFluidParam2D* param);
 
 	// B1（GPU 端着色）：上传 MAGMA 色表（256×3 float）到设备常量内存。
@@ -18,7 +40,7 @@ extern "C"
 		mrFlow2D* mlflow,
 		unsigned char* rgbOut,
 		int sample_x, int sample_y, int sample_num,
-		int view, float speedColorMax, float vorticityColorMax);
+		int view, float speedColorMax, float vorticityColorMax, const float* smoke = nullptr);
 
 	// C1（GPU 烟雾）：半拉格朗日平流单子步。smokeIn/smokeOut 为设备端烟场双缓冲
 	//（float RGB，count*3），子步循环与缓冲交换由 host 端 AdvectSmokeGpu 驱动。

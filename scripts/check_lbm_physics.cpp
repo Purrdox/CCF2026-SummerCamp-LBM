@@ -179,6 +179,47 @@ void testTimeSampling() {
     checkNear("ramp displacement",mx/m-40,.1,1e-5);
     std::cout<<"PASS scalar time ramp displacement="<<mx/m-40<<" mass="<<m<<"\n";
 }
+// Compare every cell against a full host readback after every single step.
+void testCouplingReadback() {
+    for (int bodies : {0, 2}) {
+        std::vector<REAL> referenceMoments, referenceSmoke;
+        std::vector<MLLATTICENODE_FLAG> referenceFlags;
+        std::vector<unsigned char> referencePixels;
+        for (int group : {1, 15}) {
+            gSim.smokeEnabled = true;
+            gSim.Init(DemoCaseId::JetFlow, 128, 192);
+            auto& system = gSim.bodySystem;
+            system.bodyCount = bodies;
+            system.shape = ObstacleShape::Rectangle;
+            for (int i = 0; i < bodies; ++i) {
+                auto& b = system.bodies[i];
+                b.x = b.tx = 45.f + 18.f*i;
+                b.y = b.ty = 48.f;
+                b.radius = 9.f; b.width = 18.f; b.height = 6.f;
+                b.angle = i ? -.4f : .4f;
+                b.vx = i ? -.12f : .12f; b.angularVelocity = .004f;
+                b.fluidAffectsSolid = true;
+            }
+            gSim.RefreshEditedBodies();
+            gSim.stepsPerFrame = group;
+            for (int step = 0; step < 45; step += group) gSim.Step();
+            if (!gSim.simulationError.empty()) throw std::runtime_error(gSim.simulationError);
+            gSim.solver.DownloadSmokeAll(0, gSim.smoke);
+            const int count = gSim.flow->count;
+            if (group == 1) {
+                referenceMoments.assign(gSim.flow->fMom, gSim.flow->fMom + 6 * count);
+                referenceFlags.assign(gSim.flow->flag, gSim.flow->flag + count);
+                referenceSmoke = gSim.smoke;
+                referencePixels = gSim.pixels;
+            } else if (!std::equal(referenceMoments.begin(), referenceMoments.end(), gSim.flow->fMom) ||
+                       !std::equal(referenceFlags.begin(), referenceFlags.end(), gSim.flow->flag) ||
+                       referenceSmoke != gSim.smoke || referencePixels != gSim.pixels) {
+                throw std::runtime_error("regional coupling readback disagrees with full readback");
+            }
+        }
+    }
+    std::cout << "PASS regional/full readback: no bodies and two rotating rectangles, 45 steps\n";
+}
 void testLoadedViscosity() {
     init(DemoCaseId::JetFlow);
     auto& settings=gSim.loadedParams;
@@ -213,7 +254,7 @@ int main() {
     try {
         std::cout<<std::setprecision(10)<<std::unitbuf;
         for(auto id:{DemoCaseId::FsiFall,DemoCaseId::KarmanVortex,DemoCaseId::JetFlow}) checkEdges(id);
-        testForcing();testGrouping();testBodies();testReleasedCell();testTimeSampling();testLoadedViscosity();testGuards();
+        testForcing();testGrouping();testBodies();testReleasedCell();testTimeSampling();testCouplingReadback();testLoadedViscosity();testGuards();
         gSim.Release();
         return 0;
     } catch(const std::exception& error) {

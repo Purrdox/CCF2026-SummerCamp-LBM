@@ -1,4 +1,4 @@
-
+﻿
 #include "../../../common/mlcudaCommon.h"
 #include "mrConstantParamsGpu2D.h"
 #include "mrUtilFuncGpu2D.h"
@@ -192,7 +192,7 @@ __global__ void mrColorizeKernel(
 	mrFlow2D* __restrict__ mlflow,
 	unsigned char* __restrict__ rgbOut,
 	int sample_x, int sample_y, int sample_num,
-	int view, float speedColorMax, float vorticityColorMax)
+	int view, float speedColorMax, float vorticityColorMax, const float* smoke)
 {
 	const int index = blockIdx.x * blockDim.x + threadIdx.x;
 	if (index >= sample_num)
@@ -220,6 +220,12 @@ __global__ void mrColorizeKernel(
 		g = 0.18f;
 		b = 0.20f;
 	}
+    else if (view == 2 && smoke != nullptr)
+    {
+        r = smoke[3 * index];
+        g = smoke[3 * index + 1];
+        b = smoke[3 * index + 2];
+    }
 	else if (view == 0)
 	{
 		const REAL ux = mlflow[0].fMom[index * 6 + 1];
@@ -284,7 +290,7 @@ void mrColorizeGpu(
 	mrFlow2D* mlflow,
 	unsigned char* rgbOut,
 	int sample_x, int sample_y, int sample_num,
-	int view, float speedColorMax, float vorticityColorMax)
+	int view, float speedColorMax, float vorticityColorMax, const float* smoke)
 {
 	if (mlflow == NULL || rgbOut == NULL || sample_num <= 0)
 	{
@@ -297,7 +303,7 @@ void mrColorizeGpu(
 			mlflow,
 			rgbOut,
 			sample_x, sample_y, sample_num,
-			view, speedColorMax, vorticityColorMax
+			view, speedColorMax, vorticityColorMax, smoke
 			);
 	checkCudaErrors(cudaGetLastError());
 }
@@ -558,4 +564,54 @@ void mrRelaxSmokeGpu(
 			bgR, bgG, bgB
 			);
 	checkCudaErrors(cudaGetLastError());
+}
+
+// The solver swaps moment buffers on the device. Resolve both pointers at launch time.
+__global__ void mrScatterCellsKernel(mrFlow2D* flow, const mrCellUpdate2D* cells,
+    int count, bool writeForces, bool updateFlags, float* smoke, float* scratch)
+{
+    const int item = blockIdx.x * blockDim.x + threadIdx.x;
+    if (item >= count) return;
+    const mrCellUpdate2D& cell = cells[item];
+    for (int k = 0; k < 6; ++k) {
+        flow->fMom[6 * cell.index + k] = cell.moments[k];
+        flow->fMomPost[6 * cell.index + k] = cell.post[k];
+    }
+    if (updateFlags) {
+        if (flow->flag[cell.index] != ML_FLUID || cell.flag != ML_FLUID) {
+            for (int c = 0; c < 3; ++c) smoke[3 * cell.index + c] = scratch[3 * cell.index + c] = 0;
+        }
+        flow->flag[cell.index] = cell.flag;
+    }
+    if (writeForces) {
+        flow->forcex[cell.index] = cell.forceX;
+        flow->forcey[cell.index] = cell.forceY;
+    }
+}
+
+void mrScatterCellsGpu(mrFlow2D* flow, const mrCellUpdate2D* cells, int count, bool writeForces, bool updateFlags, float* smoke, float* scratch)
+{
+    mrScatterCellsKernel<<<(count + 255) / 256, 256>>>(flow, cells, count, writeForces, updateFlags, smoke, scratch);
+    checkCudaErrors(cudaGetLastError());
+}
+
+__global__ void mrGatherMomentsKernel(mrFlow2D* flow, int nx, mrMomentRegions2D regions,
+    int cells, REAL* output)
+{
+    const int cell = blockIdx.x * blockDim.x + threadIdx.x;
+    if (cell >= cells) return;
+    for (int i = regions.count - 1; i >= 0; --i) {
+        const mrMomentRect2D& r = regions.rects[i];
+        const int local = cell - r.offset;
+        if (local < 0) continue;
+        const int source = (r.y + local / r.width) * nx + r.x + local % r.width;
+        for (int k = 0; k < 6; ++k) output[6 * cell + k] = flow->fMom[6 * source + k];
+        return;
+    }
+}
+
+void mrGatherMomentsGpu(mrFlow2D* flow, int nx, mrMomentRegions2D regions, int cells, REAL* output)
+{
+    mrGatherMomentsKernel<<<(cells + 255) / 256, 256>>>(flow, nx, regions, cells, output);
+    checkCudaErrors(cudaGetLastError());
 }

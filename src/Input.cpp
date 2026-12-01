@@ -182,14 +182,17 @@ namespace ml2d
 				if (valid)
 				{
 					// 直接瞬移 + 同步目标点/清零运动量，并立即重分类固体格点
-					body.x = tx;
+					const float oldX = body.x, oldY = body.y;
+                    const bool changed = oldX != tx || oldY != ty || body.vx != 0 ||
+                        body.vy != 0 || body.angularVelocity != 0;
+                    body.x = tx;
 					body.y = ty;
 					body.tx = tx;
 					body.ty = ty;
 					body.vx = 0.0f;
 					body.vy = 0.0f;
 					body.angularVelocity = 0.0f;
-					gSim.RefreshEditedBodies();
+					if (changed) gSim.RefreshEditedBodies(gSim.rightDragIndex, oldX, oldY);
 				}
 			}
 			return 0;

@@ -125,8 +125,27 @@ public:
 
 	// ---- 物理管线 ----
 
+    struct Bounds { int x0, y0, x1, y1; };
+
+    Bounds SweptBounds(const DemoCaseDefinition& def, const float newX[], const float newY[]) const
+    {
+        Bounds box{def.nx, def.ny, -1, -1};
+        for (int i = 0; i < bodyCount; ++i) {
+            const auto& b = bodies[i];
+            const float r = Circumradius(b, shape) + 1; // D2Q9 donor halo
+            box.x0 = std::min(box.x0, (int)std::floor(std::min(b.x, newX[i]) - r));
+            box.y0 = std::min(box.y0, (int)std::floor(std::min(b.y, newY[i]) - r));
+            box.x1 = std::max(box.x1, (int)std::ceil(std::max(b.x, newX[i]) + r));
+            box.y1 = std::max(box.y1, (int)std::ceil(std::max(b.y, newY[i]) + r));
+        }
+        box.x0 = std::max(0, box.x0); box.y0 = std::max(0, box.y0);
+        box.x1 = std::min(def.nx - 1, box.x1); box.y1 = std::min(def.ny - 1, box.y1);
+        return box;
+    }
+
 	// 当前姿态全量重分类 + 上传（原 LbmApp::SyncBodiesToFlow）
-	void Classify(mrFlow2D* flow, const DemoCaseDefinition& definition, mrSolver2D& solver)
+	void Classify(mrFlow2D* flow, const DemoCaseDefinition& definition, mrSolver2D& solver,
+        int teleportedBody = -1, float oldX = 0, float oldY = 0)
 	{
 		if (flow == NULL)
 		{
@@ -145,6 +164,15 @@ public:
 			wallUx[i] = bodies[i].vx;
 			wallUy[i] = bodies[i].vy;
 		}
+        if (teleportedBody >= 0 && teleportedBody < bodyCount) {
+            newX[teleportedBody] = oldX;
+            newY[teleportedBody] = oldY;
+            const Bounds swept = SweptBounds(definition, newX, newY);
+            newX[teleportedBody] = bodies[teleportedBody].x;
+            newY[teleportedBody] = bodies[teleportedBody].y;
+            ApplyPoses(flow, definition, solver, newX, newY, wallUx, wallUy, newAngle, &swept);
+            return;
+        }
 		ApplyPoses(flow, definition, solver, newX, newY, wallUx, wallUy, newAngle);
 	}
 
@@ -160,14 +188,16 @@ public:
 		const float newY[],
 		const float wallUx[],
 		const float wallUy[],
-		const float newAngle[])
+		const float newAngle[], const Bounds* swept = nullptr)
 	{
 		const int nx = definition.nx;
 		const int ny = definition.ny;
-		const int count = nx * ny;
-		std::vector<MLLATTICENODE_FLAG> oldFlags(
-			flow->flag, flow->flag + count);
-		std::vector<MLLATTICENODE_FLAG> newFlags(count);
+        // Editing can delete, resize or teleport a body before this call. In that
+        // path the old geometry is the actual flow mask, so examine the full domain.
+        const Bounds box = swept ? *swept : Bounds{0, 0, nx - 1, ny - 1};
+        const int w = box.x1 - box.x0 + 1, h = box.y1 - box.y0 + 1;
+        std::vector<MLLATTICENODE_FLAG> newFlags(w * h, ML_FLUID);
+        auto local = [&](int x, int y) { return (y - box.y0) * w + x - box.x0; };
 		std::vector<int> releasedCells;
 		bool flagsChanged = false;
 
@@ -182,17 +212,39 @@ public:
 			bodies[i].angle = NormalizeAngle(newAngle[i]);
 		}
 
-		for (int y = 0; y < ny; ++y) {
-			for (int x = 0; x < nx; ++x) {
-				const int idx = y * nx + x;
-				newFlags[idx] = IsAnyObstacleCell(bodies.data(), bodyCount, shape, x, y)
-					? ML_SOLID : GetDemoCaseBaseFlag(definition, x, y);
-				flagsChanged |= newFlags[idx] != oldFlags[idx];
-				if (oldFlags[idx] == ML_SOLID && newFlags[idx] != ML_SOLID)
-					releasedCells.push_back(idx);
-			}
-		}
-		std::copy(newFlags.begin(), newFlags.end(), flow->flag);
+        // All three cases have a fluid interior. Rebuild the fixed perimeter first,
+        // then rasterize each body only inside its conservative bounding square.
+        for (int x = box.x0; x <= box.x1; ++x) {
+            if (box.y0 == 0) newFlags[local(x, 0)] = GetDemoCaseBaseFlag(definition, x, 0);
+            if (box.y1 == ny - 1) newFlags[local(x, ny-1)] = GetDemoCaseBaseFlag(definition, x, ny-1);
+        }
+        for (int y = box.y0; y <= box.y1; ++y) {
+            if (box.x0 == 0) newFlags[local(0, y)] = GetDemoCaseBaseFlag(definition, 0, y);
+            if (box.x1 == nx - 1) newFlags[local(nx-1, y)] = GetDemoCaseBaseFlag(definition, nx-1, y);
+        }
+        for (int i = 0; i < bodyCount; ++i) {
+            const RigidBody& body = bodies[i];
+            const float r = Circumradius(body, shape);
+            const int x0 = std::max(0, (int)std::floor(body.x - r));
+            const int x1 = std::min(nx - 1, (int)std::ceil(body.x + r));
+            const int y0 = std::max(0, (int)std::floor(body.y - r));
+            const int y1 = std::min(ny - 1, (int)std::ceil(body.y + r));
+            for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x) {
+                if (IsObstacleCell(shape, x, y, body.x, body.y, body.radius,
+                    body.angle, body.width, body.height)) newFlags[local(x, y)] = ML_SOLID;
+            }
+        }
+        std::vector<int> deferredFluid;
+        for (int y = box.y0; y <= box.y1; ++y) for (int x = box.x0; x <= box.x1; ++x) {
+            const int idx = y * nx + x;
+            const auto next = newFlags[local(x, y)];
+            if (flow->flag[idx] == next) continue;
+            flagsChanged = true;
+            // Leave released nodes marked solid until their entire donor layer is ready.
+            if (flow->flag[idx] == ML_SOLID) releasedCells.push_back(idx);
+            else if (next == ML_FLUID) deferredFluid.push_back(idx);
+            else flow->flag[idx] = next;
+        }
 
 		// Promote donors only after the entire layer is filled.
 		std::vector<int> pending = releasedCells;
@@ -200,7 +252,7 @@ public:
 			std::vector<int> filled, remaining;
 			for (int idx : pending) {
 				Moments2D m;
-				if (AverageNeighborMoments(flow, idx % nx, idx / nx, oldFlags, newFlags, m)) {
+				if (AverageNeighborMoments(flow, idx % nx, idx / nx, m)) {
 					WriteMoments2D(flow, idx, m.rho, m.ux, m.uy, m.sxx, m.syy, m.sxy);
 					filled.push_back(idx);
 				} else {
@@ -211,14 +263,16 @@ public:
 				for (int idx : remaining) WriteEquilibriumMoments2D(flow, idx, 1, 0, 0);
 				break;
 			}
-			for (int idx : filled) oldFlags[idx] = newFlags[idx];
+			for (int idx : filled) flow->flag[idx] = newFlags[local(idx % nx, idx / nx)];
 			pending.swap(remaining);
 		}
-		RefreshSolidMoments(flow, definition, solver, releasedCells, flagsChanged);
+		for (int idx : releasedCells) flow->flag[idx] = newFlags[local(idx % nx, idx / nx)];
+        for (int idx : deferredFluid) flow->flag[idx] = ML_FLUID;
+        RefreshSolidMoments(flow, definition, solver, releasedCells, flagsChanged, swept != nullptr);
 	}
 
 	void RefreshSolidMoments(mrFlow2D* flow, const DemoCaseDefinition& def, mrSolver2D& solver,
-		std::vector<int>& touched, bool flagsChanged)
+		std::vector<int>& touched, bool flagsChanged, bool localFlags = false)
 	{
 		for (int i = 0; i < bodyCount; ++i) {
 			const RigidBody& body = bodies[i];
@@ -257,7 +311,7 @@ public:
 				touched.push_back(idx);
 			}
 		}
-		solver.UploadCells(0, touched, flagsChanged);
+		solver.UploadCells(0, touched, flagsChanged, localFlags);
 	}
 
 	// 动量交换法计算物体受力/力矩 + 每物体独立平滑滤波
@@ -362,10 +416,11 @@ public:
 		mrFlow2D* flow,
 		const DemoCaseDefinition& definition,
 		mrSolver2D& solver,
-		int stepsPerFrame)
+		int stepsPerFrame, bool readCoupling = false)
 	{
 		if (bodyCount == 0)
 		{
+			if (readCoupling) solver.DownloadCouplingMoments(0, 0, 0, -1, -1);
 			return;
 		}
 
@@ -579,9 +634,13 @@ public:
 
 		ResolveOverlapTargets();
 
+        const Bounds swept = SweptBounds(definition, newX, newY);
+        if (readCoupling)
+            solver.DownloadCouplingMoments(0, swept.x0, swept.y0, swept.x1, swept.y1);
+
 		if (anyMove)
 		{
-			ApplyPoses(flow, definition, solver, newX, newY, wallUx, wallUy, newAngle);
+			ApplyPoses(flow, definition, solver, newX, newY, wallUx, wallUy, newAngle, &swept);
 		} else {
 			std::vector<int> touched;
 			RefreshSolidMoments(flow, definition, solver, touched, false);
@@ -1463,8 +1522,6 @@ public:
 		const mrFlow2D* flow,
 		int x,
 		int y,
-		const std::vector<MLLATTICENODE_FLAG>& oldFlags,
-		const std::vector<MLLATTICENODE_FLAG>& newFlags,
 		Moments2D& result)
 	{
 		const int nx = (int)flow->param->samples.x;
@@ -1490,8 +1547,7 @@ public:
 				}
 
 				const int neighbor = neighborY * nx + neighborX;
-				if (newFlags[neighbor] != ML_FLUID ||
-					oldFlags[neighbor] != ML_FLUID)
+				if (flow->flag[neighbor] != ML_FLUID)
 				{
 					continue;
 				}

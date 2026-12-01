@@ -71,6 +71,7 @@ namespace ml2d
 			GL_RGB,
 			GL_UNSIGNED_BYTE,
 			gSim.pixels.data());
+		gSim.fieldTextureDirty = false;
 	}
 
 	// §5.5 色条纹理重建：内容随 fieldView 变化（Velocity→MAGMA / Vorticity→MapVorticityColor）
@@ -301,16 +302,20 @@ namespace ml2d
 	{
 		glEnable(GL_TEXTURE_2D);
 		glBindTexture(GL_TEXTURE_2D, fieldTexture);
-		glTexSubImage2D(
-			GL_TEXTURE_2D,
-			0,
-			0,
-			0,
-			gSim.definition.nx,
-			gSim.definition.ny,
-			GL_RGB,
-			GL_UNSIGNED_BYTE,
-			gSim.pixels.data());
+		if (gSim.fieldTextureDirty) {
+			glTexSubImage2D(
+				GL_TEXTURE_2D,
+				0,
+				0,
+				0,
+				gSim.definition.nx,
+				gSim.definition.ny,
+				GL_RGB,
+				GL_UNSIGNED_BYTE,
+				gSim.pixels.data());
+			gSim.fieldTextureDirty = false;
+		}
+
 		glColor3f(1.0f, 1.0f, 1.0f);
 		glBegin(GL_QUADS);
 		glTexCoord2f(0.0f, 1.0f);
@@ -824,9 +829,10 @@ namespace ml2d
 		lines.push_back(buffer);
 		sprintf_s(buffer, "外力 Y：%.5f", (double)flow->forcey[idx]);
 		lines.push_back(buffer);
-		// Smoke view downloads the current RGB channels before display.
+		// Debug values come from the active float buffer, not the quantized texture.
         if (gSim.fieldView==DemoFieldView::Smoke && int(gSim.smoke.size()) >= idx*3+3)
 		{
+			gSim.solver.DownloadSmokeCells(0, {idx}, gSim.smoke);
 			const REAL sr = ClampFloat(gSim.smoke[idx * 3 + 0],0.f,1.f);
 			const REAL sg = ClampFloat(gSim.smoke[idx * 3 + 1],0.f,1.f);
 			const REAL sb = ClampFloat(gSim.smoke[idx * 3 + 2],0.f,1.f);

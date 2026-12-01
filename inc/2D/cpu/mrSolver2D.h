@@ -25,8 +25,9 @@ public:
 	// ---- 阶段 1：同步封装（原 testMrLBM2D.cpp 匿名同步函数迁入）----
 	void ReleaseDevice();                                            // 释放设备端整体资源（矩/flag/param/受力 + 结构体）
 	void Download(int flowIndex, bool includeForces = true);         // 设备端矩(+受力)拷回 host
+    void DownloadCouplingMoments(int flowIndex, int x0, int y0, int x1, int y1);
 	void UploadScalar(int flowIndex);                                // host 标量（vis_shear）热更新上传
-	void UploadCells(int flowIndex, const std::vector<int>& indices, bool syncFlags); // 连续区间合并上传格点矩/flag
+	void UploadCells(int flowIndex, const std::vector<int>& indices, bool syncFlags, bool localFlags = false); // 批量上传格点矩和力，可同步几何标记
 	void UploadBoundaryMoments(int flowIndex);                       // 外边界四边 + 四角矩上传
 	// B1（GPU 端着色）：按视图（0=速度模长 1=涡量）在设备端直接算 RGB 并回拷到 pixels。
 	// fMom 全量下载仍由 Download 承担（AdvectSmoke/ComputeLoads 需要），
@@ -62,6 +63,14 @@ public:
 		REAL smokeTemperature, REAL smokeFade,
 		REAL bgR, REAL bgG, REAL bgB);                 // 设备端平流+扩散+松弛
 private:
+    std::vector<REAL> couplingMoments;
+    REAL* deviceCouplingMoments = nullptr;
+    size_t couplingCapacity = 0;
+    std::vector<mrCellUpdate2D> cellUpdates;
+    mrCellUpdate2D* deviceUpdates = nullptr;
+    size_t updateCapacity = 0;
+    void PackCell(const mrFlow2D& flow, int index);
+    void FlushCells(int flowIndex, bool writeForces, bool updateFlags = false);
 	void ClearSmokeBoundaries(int flowIndex);
 	void ReadDeviceStruct(int flowIndex, mrFlow2D& shim) const;      // 设备结构体快照（shim 置非拥有，防双释）
 public:
@@ -241,6 +250,16 @@ inline void mrSolver2D::ReadDeviceStruct(int flowIndex, mrFlow2D& shim) const
 inline void mrSolver2D::ReleaseDevice()
 {
 	checkCudaErrors(cudaSetDevice(gpuId));
+    if (deviceCouplingMoments) {
+        checkCudaErrors(cudaFree(deviceCouplingMoments));
+        deviceCouplingMoments = nullptr;
+        couplingCapacity = 0;
+    }
+    if (deviceUpdates) {
+        checkCudaErrors(cudaFree(deviceUpdates));
+        deviceUpdates = nullptr;
+        updateCapacity = 0;
+    }
 	for (int i = 0; i < (int)lbm_dev_gpu.size(); i++)
 	{
 		if (lbm_dev_gpu[i] == NULL)
@@ -329,6 +348,51 @@ inline void mrSolver2D::Download(int flowIndex, bool includeForces)
 	}
 }
 
+// Between two substeps the CPU reads only edge donors, the moving geometry and
+// its one-cell donor halo. The final substep still publishes the entire flow.
+inline void mrSolver2D::DownloadCouplingMoments(int flowIndex, int x0, int y0, int x1, int y1)
+{
+    mrFlow2D* host = lbmvec.at(flowIndex);
+    const int nx = (int)host->param->samples.x, ny = (int)host->param->samples.y;
+    if (nx < 5 || ny < 6) { Download(flowIndex, false); return; }
+
+    mrMomentRegions2D regions{};
+    int cells = 0;
+    auto add = [&](int x, int y, int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        regions.rects[regions.count++] = {x, y, w, h, cells};
+        cells += w * h;
+    };
+    add(0, 0, nx, 2);
+    add(0, ny - 3, nx, 3); // top outflow also samples the second interior row
+    add(0, 2, 2, ny - 5);
+    add(nx - 2, 2, 2, ny - 5);
+    x0 = std::max(0, x0); y0 = std::max(0, y0);
+    x1 = std::min(nx - 1, x1); y1 = std::min(ny - 1, y1);
+    add(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+    if (cells >= host->count / 2) { Download(flowIndex, false); return; }
+
+    checkCudaErrors(cudaSetDevice(gpuId));
+    couplingMoments.resize((size_t)cells * 6);
+    if (couplingMoments.size() > couplingCapacity) {
+        if (deviceCouplingMoments) checkCudaErrors(cudaFree(deviceCouplingMoments));
+        deviceCouplingMoments = nullptr;
+        couplingCapacity = 0;
+        const size_t capacity = couplingMoments.capacity();
+        checkCudaErrors(cudaMalloc(&deviceCouplingMoments, capacity * sizeof(REAL)));
+        couplingCapacity = capacity;
+    }
+    mrGatherMomentsGpu(lbm_dev_gpu[flowIndex], nx, regions, cells, deviceCouplingMoments);
+    checkCudaErrors(cudaMemcpy(couplingMoments.data(), deviceCouplingMoments,
+        couplingMoments.size() * sizeof(REAL), cudaMemcpyDeviceToHost));
+    for (int i = 0; i < regions.count; ++i) {
+        const mrMomentRect2D& r = regions.rects[i];
+        for (int row = 0; row < r.height; ++row)
+            std::copy_n(couplingMoments.data() + 6 * (r.offset + row * r.width), 6 * r.width,
+                        host->fMom + 6 * ((r.y + row) * nx + r.x));
+    }
+}
+
 inline void mrSolver2D::DownloadImage(
 	int flowIndex,
 	std::vector<unsigned char>& pixels,
@@ -374,7 +438,8 @@ inline void mrSolver2D::DownloadImage(
 		(int)host->param->samples.x,
 		(int)host->param->samples.y,
 		host->count,
-		view, speedColorMax, vorticityColorMax);
+		view, speedColorMax, vorticityColorMax,
+        view == 2 ? (smokeActive[flowIndex] ? smoke_dev[flowIndex] : smokeScratch_dev[flowIndex]) : nullptr);
 
 	pixels.resize(bytes);
 	checkCudaErrors(_MLCuMemcpy(
@@ -677,10 +742,39 @@ inline void mrSolver2D::UploadScalar(int flowIndex)
 		cudaMemcpyHostToDevice));
 }
 
+inline void mrSolver2D::PackCell(const mrFlow2D& flow, int index)
+{
+    mrCellUpdate2D& cell = cellUpdates.emplace_back();
+    cell.index = index;
+    cell.flag = flow.flag[index];
+    std::copy_n(flow.fMom + 6 * index, 6, cell.moments);
+    std::copy_n(flow.fMomPost + 6 * index, 6, cell.post);
+    cell.forceX = flow.forcex[index];
+    cell.forceY = flow.forcey[index];
+}
+
+inline void mrSolver2D::FlushCells(int flowIndex, bool writeForces, bool updateFlags)
+{
+    if (cellUpdates.empty()) return;
+    checkCudaErrors(cudaSetDevice(gpuId));
+    if (cellUpdates.size() > updateCapacity) {
+        if (deviceUpdates) checkCudaErrors(cudaFree(deviceUpdates));
+        deviceUpdates = nullptr;
+        updateCapacity = 0;
+        const size_t capacity = cellUpdates.capacity();
+        checkCudaErrors(cudaMalloc(&deviceUpdates, capacity * sizeof(mrCellUpdate2D)));
+        updateCapacity = capacity;
+    }
+    checkCudaErrors(cudaMemcpy(deviceUpdates, cellUpdates.data(),
+        cellUpdates.size() * sizeof(mrCellUpdate2D), cudaMemcpyHostToDevice));
+    mrScatterCellsGpu(lbm_dev_gpu[flowIndex], deviceUpdates, (int)cellUpdates.size(), writeForces,
+        updateFlags, smoke_dev[flowIndex], smokeScratch_dev[flowIndex]);
+}
+
 inline void mrSolver2D::UploadCells(
 	int flowIndex,
 	const std::vector<int>& indices,
-	bool syncFlags)
+	bool syncFlags, bool localFlags)
 {
 	if (flowIndex < 0 ||
 		flowIndex >= (int)lbmvec.size() ||
@@ -692,11 +786,11 @@ inline void mrSolver2D::UploadCells(
 	}
 
 	mrFlow2D* host = lbmvec[flowIndex];
-	mrFlow2D deviceCopy;
-	ReadDeviceStruct(flowIndex, deviceCopy);
 
-	if (syncFlags)
+	if (syncFlags && !localFlags)
 	{
+		mrFlow2D deviceCopy;
+		ReadDeviceStruct(flowIndex, deviceCopy);
 		// Device flags still describe the old pose. Clear before replacement so newly
 		// uncovered cells cannot resurrect density, including paused edits/removal.
 		ClearSmokeBoundaries(flowIndex);
@@ -718,53 +812,12 @@ inline void mrSolver2D::UploadCells(
 	std::sort(sorted.begin(), sorted.end());
 	sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
 
-	int rangeStart = -1;
-	int previous = -2;
-	for (int item = 0; item <= (int)sorted.size(); item++)
-	{
-		const int index = item < (int)sorted.size() ? sorted[item] : -2;
-		const bool valid = index >= 0 && index < host->count;
-		if (rangeStart < 0)
-		{
-			if (valid)
-			{
-				rangeStart = index;
-				previous = index;
-			}
-			continue;
-		}
-
-		if (valid && index == previous + 1)
-		{
-			previous = index;
-			continue;
-		}
-
-		const int count = previous - rangeStart + 1;
-		checkCudaErrors(_MLCuMemcpy(
-			deviceCopy.fMom + 6 * rangeStart,
-			host->fMom + 6 * rangeStart,
-			count * 6 * sizeof(REAL),
-			cudaMemcpyHostToDevice));
-		checkCudaErrors(_MLCuMemcpy(
-			deviceCopy.fMomPost + 6 * rangeStart,
-			host->fMomPost + 6 * rangeStart,
-			count * 6 * sizeof(REAL),
-			cudaMemcpyHostToDevice));
-		checkCudaErrors(_MLCuMemcpy(
-			deviceCopy.forcex + rangeStart,
-			host->forcex + rangeStart,
-			count * sizeof(REAL),
-			cudaMemcpyHostToDevice));
-		checkCudaErrors(_MLCuMemcpy(
-			deviceCopy.forcey + rangeStart,
-			host->forcey + rangeStart,
-			count * sizeof(REAL),
-			cudaMemcpyHostToDevice));
-
-		rangeStart = valid ? index : -1;
-		previous = valid ? index : -2;
-	}
+    cellUpdates.clear();
+    cellUpdates.reserve(sorted.size());
+    for (int index : sorted) {
+        if (index >= 0 && index < host->count) PackCell(*host, index);
+    }
+    FlushCells(flowIndex, true, syncFlags && localFlags);
 }
 
 inline void mrSolver2D::UploadBoundaryMoments(int flowIndex)
@@ -779,67 +832,18 @@ inline void mrSolver2D::UploadBoundaryMoments(int flowIndex)
 	}
 
 	mrFlow2D* host = lbmvec[flowIndex];
-	mrFlow2D deviceCopy;
-	ReadDeviceStruct(flowIndex, deviceCopy);
-
-	const int nx = (int)host->param->samples.x;
-	const int ny = (int)host->param->samples.y;
-	const size_t rowBytes = nx * 6 * sizeof(REAL);
-	const size_t columnBytes = 6 * sizeof(REAL);
-
-	checkCudaErrors(_MLCuMemcpy(
-		deviceCopy.fMom,
-		host->fMom,
-		rowBytes,
-		cudaMemcpyHostToDevice));
-	checkCudaErrors(_MLCuMemcpy(
-		deviceCopy.fMomPost,
-		host->fMomPost,
-		rowBytes,
-		cudaMemcpyHostToDevice));
-	checkCudaErrors(_MLCuMemcpy(
-		deviceCopy.fMom + (ny - 1) * nx * 6,
-		host->fMom + (ny - 1) * nx * 6,
-		rowBytes,
-		cudaMemcpyHostToDevice));
-	checkCudaErrors(_MLCuMemcpy(
-		deviceCopy.fMomPost + (ny - 1) * nx * 6,
-		host->fMomPost + (ny - 1) * nx * 6,
-		rowBytes,
-		cudaMemcpyHostToDevice));
-
-	checkCudaErrors(cudaMemcpy2D(
-		deviceCopy.fMom,
-		rowBytes,
-		host->fMom,
-		rowBytes,
-		columnBytes,
-		ny,
-		cudaMemcpyHostToDevice));
-	checkCudaErrors(cudaMemcpy2D(
-		deviceCopy.fMomPost,
-		rowBytes,
-		host->fMomPost,
-		rowBytes,
-		columnBytes,
-		ny,
-		cudaMemcpyHostToDevice));
-	checkCudaErrors(cudaMemcpy2D(
-		deviceCopy.fMom + (nx - 1) * 6,
-		rowBytes,
-		host->fMom + (nx - 1) * 6,
-		rowBytes,
-		columnBytes,
-		ny,
-		cudaMemcpyHostToDevice));
-	checkCudaErrors(cudaMemcpy2D(
-		deviceCopy.fMomPost + (nx - 1) * 6,
-		rowBytes,
-		host->fMomPost + (nx - 1) * 6,
-		rowBytes,
-		columnBytes,
-		ny,
-		cudaMemcpyHostToDevice));
+    const int nx = (int)host->param->samples.x;
+    const int ny = (int)host->param->samples.y;
+    cellUpdates.clear();
+    for (int x = 0; x < nx; ++x) {
+        PackCell(*host, x);
+        if (ny > 1) PackCell(*host, (ny - 1) * nx + x);
+    }
+    for (int y = 1; y < ny - 1; ++y) {
+        PackCell(*host, y * nx);
+        if (nx > 1) PackCell(*host, y * nx + nx - 1);
+    }
+    FlushCells(flowIndex, false);
 }
 
 #endif // !MRSOLVER2DH_
